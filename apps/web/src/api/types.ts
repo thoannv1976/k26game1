@@ -3,7 +3,9 @@
  * Core domain types come from @ecs/shared; the shapes below mirror route handlers.
  */
 import type {
+  AiChoice,
   AiConfig,
+  AiProviderId,
   AssessmentDoc,
   AssignmentDoc,
   CourseDoc,
@@ -14,6 +16,7 @@ import type {
   LocationInfo,
   MissionContent,
   MissionDoc,
+  PlatformControls,
   MissionLimits,
   QuotaConfig,
   Role,
@@ -278,7 +281,9 @@ export interface AdminSettings {
   tenant: { id: string; name: string; allowedEmailDomains: string[] };
   aiConfig: AiConfig;
   quotas: QuotaConfig;
-  modelOverride: string | null;
+  providers: { id: AiProviderId; configured: boolean; allowed: boolean }[];
+  /** Set by the platform owner. */
+  limits: { monthlyCapUsd: number; models: string[] };
 }
 
 export interface AiHealth {
@@ -292,15 +297,104 @@ export interface AiHealth {
   tts?: string;
 }
 
+export interface UsageTotals {
+  calls: number;
+  failures: number;
+  /** Calls after which the student got a scripted line (or no AI grade). */
+  gaveUp: number;
+  /** Calls answered by the fallback AI. */
+  fallbacks: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  okInputTokens: number;
+  okOutputTokens: number;
+  sttSeconds: number;
+  ttsChars: number;
+  costUsd: number;
+  recalcUsd: number;
+}
+
 export interface UsageReport {
-  month: string;
+  from: string;
+  to: string;
   entries: number;
-  totals: { costUsd: number; inputTokens: number; outputTokens: number; sttSeconds: number; ttsChars: number };
-  byKind: Record<string, { calls: number; costUsd: number; failures: number }>;
+  truncated: boolean;
+  totals: UsageTotals & { llmUsd: number; sttUsd: number; ttsUsd: number; llmCalls: number; llmFailures: number };
+  sessions: number;
+  costPerSession: number | null;
+  byKind: Record<string, UsageTotals>;
   byDay: Record<string, { calls: number; costUsd: number }>;
+  byModel: (UsageTotals & { provider: string; model: string })[];
+  byCourse: (UsageTotals & { courseId: string; code: string })[];
+  errors: Record<string, number>;
   topUsers: { uid: string; name: string; calls: number; costUsd: number }[];
-  budget: { monthlyBudgetUsd: number; usedRatio: number; warnRatio: number; policy: 'block' | 'warn_only' };
-  note: string;
+  alerts: { provider: string; code: string; at: string }[];
+  options: { providers: string[]; models: string[]; courses: { id: string; code: string }[] };
+  usdToVnd: number;
+  budget: { month: string; usedUsd: number; monthlyBudgetUsd: number; capUsd: number; usedRatio: number; warnRatio: number; policy: 'block' | 'warn_only' };
+}
+
+export interface AiCompare {
+  from: string;
+  to: string;
+  truncated: boolean;
+  sessions: number;
+  sample: { calls: number; inputTokens: number; outputTokens: number };
+  estimates: {
+    provider: string;
+    model: string;
+    label: string;
+    status: 'stable' | 'preview' | 'retired';
+    price: { input: number; output: number };
+    custom: boolean;
+    nextPrice: { from: string; input: number; output: number } | null;
+    costUsd: number;
+    costPerSession: number | null;
+    current: boolean;
+    allowed: boolean;
+    sourceUrl: string;
+  }[];
+  actual: { provider: string; model: string; calls: number; failures: number; inputTokens: number; outputTokens: number; costUsd: number }[];
+  usdToVnd: number;
+}
+
+export interface BenchmarkRunView {
+  id: string;
+  createdAt: string;
+  status: 'running' | 'done' | 'capped' | 'cancelled';
+  models: AiChoice[];
+  capUsd: number;
+  estimateUsd: number;
+  spentUsd: number;
+  next: number;
+  total: number;
+  summary: (AiChoice & {
+    label: string;
+    baseline: boolean;
+    calls: number;
+    ok: number;
+    validRate: number | null;
+    objectivesFound: number | null;
+    falseCredits: number;
+    negatives: number;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    costPerTurn: number | null;
+    costPerGrading: number | null;
+    medianLatencyMs: number | null;
+    maxLatencyMs: number | null;
+    scoreStrong: number | null;
+    scoreWeak: number | null;
+    scoreGap: number | null;
+    errors: Record<string, number>;
+  })[];
+}
+
+export interface AiBenchmarks {
+  options: { models: (AiChoice & { label: string; configured: boolean; estimateUsd: number })[]; capUsd: number; samples: number; minModels: number; maxModels: number };
+  runs: BenchmarkRunView[];
 }
 
 export interface AuditLog {
@@ -330,7 +424,57 @@ export interface TenantRow {
   name: string;
   active: boolean;
   allowedEmailDomains: string[];
-  monthlyBudgetUsd: number | null;
+  monthlyCapUsd: number;
   users: number;
   createdAt: string;
 }
+
+export interface CostParts {
+  calls: number;
+  failures: number;
+  gaveUp: number;
+  inputTokens: number;
+  outputTokens: number;
+  llmUsd: number;
+  sttUsd: number;
+  ttsUsd: number;
+  totalUsd: number;
+  /** The figure the limits are checked against. */
+  countedUsd: number;
+  sessions: number;
+  costPerSession: number | null;
+  truncated: boolean;
+}
+
+export interface PlatformCosts {
+  month: string;
+  currentMonth: string;
+  totalUsd: number;
+  capUsd: number;
+  schools: (CostParts & {
+    id: string;
+    name: string;
+    active: boolean;
+    capUsd: number;
+    schoolBudgetUsd: number;
+    policy: 'block' | 'warn_only';
+    limitUsd: number;
+    warnRatio: number;
+    admins: number;
+    byProvider: Record<string, number>;
+    alerts: { provider: string; code: string; at: string }[];
+    history: { month: string; costUsd: number }[];
+  })[];
+}
+
+export interface PlatformControlsView {
+  id: string;
+  name: string;
+  controls: PlatformControls;
+  /** Choices of the school that the limits do not allow (Gemini is used instead). */
+  blocked: AiChoice[];
+  providers: { id: AiProviderId; configured: boolean }[];
+  staff: { uid: string; displayName: string; email: string; lms: boolean; disabled: boolean; admin: boolean }[];
+}
+
+export type ClassCost = CostParts & { month: string; budgetUsd: number | null; blocks: boolean; usdToVnd: number };

@@ -6,7 +6,9 @@ import { requireTenantMember, type Member } from '../auth.js';
 import type { Deps } from '../deps.js';
 import { forbidden, notFound } from '../errors.js';
 import { paths } from '../paths.js';
-import { listApprovedMissions } from '../tenants.js';
+import { getTenant, listApprovedMissions } from '../tenants.js';
+import { monthKey } from '../quota.js';
+import { courseMonth } from '../services/usageReport.js';
 import { audit } from '../audit.js';
 import { canViewStudent, coursesFor } from '../services/access.js';
 import { getResults, reviewAssessment } from '../services/assessment.js';
@@ -106,6 +108,14 @@ export async function teacherRoutes(app: FastifyInstance, deps: Deps) {
         createdAt: a.createdAt,
       })),
     };
+  });
+
+  /** Cost of the class this month. Read only: budgets are set by the school and the platform owner. */
+  app.get('/api/teacher/classes/:id/cost', async (req) => {
+    const m = requireTenantMember(req.authUser, [...STAFF]);
+    const q = parseBody(z.object({ month: z.string().regex(/^\d{4}(0[1-9]|1[0-2])$/).optional() }), req.query);
+    const c = await ownCourse(deps, m, (req.params as { id: string }).id);
+    return courseMonth(deps, await getTenant(deps, m.tenantId), c, q.month ?? monthKey(deps.now()));
   });
 
   app.post('/api/teacher/assignments', async (req) => {

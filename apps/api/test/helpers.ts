@@ -32,7 +32,7 @@ export async function makeApp(): Promise<TestCtx> {
   return { app, deps, ai, blobs };
 }
 
-export async function createTenant(deps: Deps, opts: { approve?: boolean; quotas?: Partial<TenantDoc['quotas']> } = {}): Promise<TenantDoc> {
+export async function createTenant(deps: Deps, opts: { approve?: boolean; quotas?: Partial<TenantDoc['quotas']>; controls?: TenantDoc['controls'] } = {}): Promise<TenantDoc> {
   const id = `t-${randomUUID().slice(0, 8)}`;
   const tenant: TenantDoc = {
     id,
@@ -42,11 +42,14 @@ export async function createTenant(deps: Deps, opts: { approve?: boolean; quotas
     aiConfig: DEFAULT_AI_CONFIG,
     active: true,
     createdAt: new Date().toISOString(),
+    ...(opts.controls ? { controls: opts.controls } : {}),
   };
   await paths(deps.db).tenant(id).set(tenant);
   await seedBuiltinMissions(deps, id, opts.approve === false ? {} : { approvedBy: 'test' });
   return tenant;
 }
+
+export const ALL_PROVIDERS = { allowedProviders: ['vertex', 'openai', 'anthropic'] } satisfies TenantDoc['controls'];
 
 export interface TestUser {
   uid: string;

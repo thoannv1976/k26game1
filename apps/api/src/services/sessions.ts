@@ -15,12 +15,14 @@ import {
   type AiConfig,
 } from '@ecs/shared';
 import { randomUUID } from 'node:crypto';
+import { classifyAiError, safeErrorText } from '../ai/errors.js';
+import { callAi } from '../ai/router.js';
 import type { Member } from '../auth.js';
 import type { Deps } from '../deps.js';
 import { ApiError, forbidden, notFound } from '../errors.js';
 import { isInappropriate } from '../moderation.js';
 import { paths } from '../paths.js';
-import { recordUsage, reserveAiCall, reserveAttempt } from '../quota.js';
+import { assertBudget, monthCost, recordUsage, reserveAiCall, reserveAttempt } from '../quota.js';
 import { parseWav, rmsLevel } from '../speech/wav.js';
 import { cachedTts, type Voice } from '../speech/tts.js';
 import { getMissionVersion, getApprovedMission, getTenant, publicMission } from '../tenants.js';
@@ -93,11 +95,12 @@ async function ttsSafe(deps: Deps, tenant: TenantDoc, mission: MissionContent, t
   try {
     const r = await cachedTts(deps.tts, deps.blobs, text, voiceFor(mission, tenant.aiConfig), speakingRate(mission));
     if (r.chars > 0) {
-      void recordUsage(deps, tenant, { kind: 'tts', uid, sessionId, courseId, ttsChars: r.chars, ok: true });
+      await recordUsage(deps, tenant, { kind: 'tts', provider: 'google', uid, sessionId, courseId, ttsChars: r.chars, ok: true });
     }
     return r.hash;
   } catch (e) {
-    console.error('TTS failed', e);
+    console.error(`TTS failed: ${safeErrorText(e)}`);
+    await recordUsage(deps, tenant, { kind: 'tts', provider: 'google', uid, sessionId, courseId, ok: false, errorCode: classifyAiError(e) });
     return null;
   }
 }
@@ -105,6 +108,16 @@ async function ttsSafe(deps: Deps, tenant: TenantDoc, mission: MissionContent, t
 /* ------------------------------------------------------------------ */
 /* Start / resume                                                      */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Free play (no assignment) counts towards the student's class, so a class budget cannot be avoided by starting the
+ * mission from the map. Only when there is no doubt: with several classes, and for staff, the school pays.
+ */
+async function onlyCourse(deps: Deps, m: Member): Promise<string | null> {
+  if (m.role !== 'student') return null;
+  const snap = await paths(deps.db).courses(m.tenantId).where('studentIds', 'array-contains', m.uid).limit(2).get();
+  return snap.size === 1 ? snap.docs[0]!.id : null;
+}
 
 export async function startSession(deps: Deps, m: Member, input: { missionId: string; assignmentId?: string; restart?: boolean }) {
   const p = paths(deps.db);
@@ -151,10 +164,14 @@ export async function startSession(deps: Deps, m: Member, input: { missionId: st
     if (!c || !c.studentIds.includes(m.uid)) throw forbidden('You are not in this course');
     courseId = a.courseId;
     assignmentId = a.id;
+  } else {
+    courseId = await onlyCourse(deps, m);
   }
 
   const now = deps.now();
   const sessionId = randomUUID();
+  // A game that could not be played would only use up an attempt (and speech) of the student.
+  assertBudget(tenant, await monthCost(deps, m.tenantId));
   const openingHash = await ttsSafe(deps, tenant, mission, mission.npc.openingLine, m.uid, sessionId, courseId);
   const firstStage = mission.stages[0]!;
   const session: SessionDoc = {
@@ -311,15 +328,22 @@ export async function processTurn(deps: Deps, m: Member, sessionId: string, inpu
       if (wav.durationSeconds > maxRec + 1) throw new ApiError('AUDIO_TOO_LONG', `Recording longer than ${maxRec}s.`);
       if (wav.durationSeconds < 0.3 || rmsLevel(wav.pcm) < 0.003) throw new ApiError('AUDIO_UNCLEAR', 'We could not hear you. Please try again closer to the microphone.');
       const sampleIdx = Math.max(0, s.studentTurns - stagesBefore(mission, s.state.stageIndex));
+      const sttFailures: Promise<void>[] = [];
       const stt = await withRetry(
         () =>
           deps.stt.recognize(wav, {
             scriptedLine: stage.sampleStudentLines[sampleIdx % stage.sampleStudentLines.length],
             phraseHints: [...mission.targetVocabulary, ...mission.studentCard.map((c) => c.value)],
           }),
-        { retries: 1, timeoutMs: 20_000 },
-      );
-      void recordUsage(deps, tenant, { kind: 'stt', uid: m.uid, sessionId, courseId: s.courseId, sttSeconds: stt.billedSeconds, ok: true });
+        {
+          retries: 1,
+          timeoutMs: 20_000,
+          onFailure: (e, attempt, final) => {
+            sttFailures.push(recordUsage(deps, tenant, { kind: 'stt', provider: 'google', uid: m.uid, sessionId, courseId: s.courseId, ok: false, errorCode: classifyAiError(e), attempt, gaveUp: final }));
+          },
+        },
+      ).finally(() => Promise.all(sttFailures));
+      await recordUsage(deps, tenant, { kind: 'stt', provider: 'google', uid: m.uid, sessionId, courseId: s.courseId, sttSeconds: stt.billedSeconds, ok: true });
       if (!stt.transcript || stt.confidence < MIN_STT_CONFIDENCE) {
         throw new ApiError('AUDIO_UNCLEAR', 'The audio was not clear enough. Please speak again.', { transcript: stt.transcript, confidence: stt.confidence });
       }
@@ -348,29 +372,24 @@ export async function processTurn(deps: Deps, m: Member, sessionId: string, inpu
       .map((t) => ({ speaker: t.speaker, text: t.text }));
 
     let output: AiTurnOutput | null = null;
-    const started = Date.now();
     try {
-      const model = deps.config.geminiModel ?? tenant.aiConfig.model;
-      const r = await withRetry(
-        () =>
-          deps.ai.converse({
-            mission,
-            state: s.state,
-            level: mission.level,
-            history,
-            studentText,
-            model,
-            temperature: tenant.aiConfig.temperature,
-            maxOutputTokens: tenant.quotas.maxOutputTokens,
-          }),
-        { retries: deps.config.aiMaxRetries, timeoutMs: deps.config.aiTimeoutMs },
+      const r = await callAi(deps, tenant, { kind: 'converse', uid: m.uid, sessionId, courseId: s.courseId }, deps.config.aiTimeoutMs, (ai, model, signal) =>
+        ai.converse({
+          mission,
+          state: s.state,
+          level: mission.level,
+          history,
+          studentText,
+          model,
+          temperature: tenant.aiConfig.temperature,
+          maxOutputTokens: tenant.quotas.maxOutputTokens,
+          signal,
+        }),
       );
       output = r.output;
-      void recordUsage(deps, tenant, { kind: 'converse', uid: m.uid, sessionId, courseId: s.courseId, model, ...r.usage, ok: true, latencyMs: Date.now() - started });
       if (output.inappropriate || isInappropriate(output.npcReply)) output = { ...output, npcReply: stage.fallbackLine, objectivesEvidence: [] };
     } catch (e) {
-      console.error('AI converse failed – using scripted fallback', e);
-      void recordUsage(deps, tenant, { kind: 'converse', uid: m.uid, sessionId, courseId: s.courseId, ok: false, latencyMs: Date.now() - started });
+      console.error(`AI converse failed – using scripted fallback: ${safeErrorText(e)}`);
       output = null;
     }
 

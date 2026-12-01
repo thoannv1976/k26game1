@@ -108,7 +108,7 @@ cat <<OUT
   DEPLOYER_SA      = ${DEPLOYER_EMAIL}
   RUNTIME_SA       = ${RUNTIME_EMAIL}
   AUDIO_BUCKET     = ${BUCKET}
-  GEMINI_MODEL     = (a Gemini Flash model available in Vertex AI, e.g. gemini-2.5-flash)
+  GEMINI_MODEL     = (a Gemini Flash model available in Vertex AI, e.g. gemini-3-flash-preview with VERTEX_LOCATION=global)
   VITE_FIREBASE_API_KEY / VITE_FIREBASE_AUTH_DOMAIN / VITE_FIREBASE_APP_ID = from Firebase Console → Project settings → Web app
 Manual steps that remain (Firebase Console):
   - Authentication → Sign-in method → enable Email/Password (and Google if wanted)

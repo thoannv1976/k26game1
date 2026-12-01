@@ -21,16 +21,17 @@ import {
   type TeacherReview,
   type UserDoc,
 } from '@ecs/shared';
+import { safeErrorText } from '../ai/errors.js';
+import { callAi } from '../ai/router.js';
 import type { Member } from '../auth.js';
 import type { Deps } from '../deps.js';
 import { ApiError, forbidden, notFound } from '../errors.js';
 import { paths } from '../paths.js';
-import { recordUsage, reserveAiCall } from '../quota.js';
+import { reserveAiCall } from '../quota.js';
 import { PROMPT_VERSION } from '../ai/prompts.js';
 import { getMissionVersion, getTenant, listApprovedMissions } from '../tenants.js';
 import { canViewStudent } from './access.js';
 import { listTurns, publicTurn } from './sessions.js';
-import { withRetry } from './retry.js';
 
 const ASSESSING_STALE_MS = 120_000;
 
@@ -93,31 +94,29 @@ export async function completeSession(deps: Deps, m: Member, sessionId: string):
 
     let ai: AiAssessmentOutput | null = null;
     let aiStatus: AssessmentDoc['aiStatus'] = 'skipped';
-    const model = deps.config.geminiModel ?? tenant.aiConfig.assessmentModel;
+    let gradedBy = 'none';
     if (claim.aiAllowed) {
-      const started = Date.now();
       try {
-        const r = await withRetry(
-          () =>
-            deps.ai.assess({
-              mission,
-              level: mission.level,
-              transcript: turns
-                .filter((t) => t.speaker !== 'system')
-                .map((t) => ({ seq: t.seq, speaker: t.speaker as 'npc' | 'student', text: t.text, mode: t.mode })),
-              objectivesSummary: objectivesSummary(mission, s),
-              model,
-              maxOutputTokens: tenant.quotas.maxOutputTokens,
-            }),
-          { retries: deps.config.aiMaxRetries, timeoutMs: Math.max(deps.config.aiTimeoutMs, 30_000) },
+        const r = await callAi(deps, tenant, { kind: 'assess', uid: m.uid, sessionId, courseId: s.courseId }, Math.max(deps.config.aiTimeoutMs, 30_000), (provider, model, signal) =>
+          provider.assess({
+            mission,
+            level: mission.level,
+            transcript: turns
+              .filter((t) => t.speaker !== 'system')
+              .map((t) => ({ seq: t.seq, speaker: t.speaker as 'npc' | 'student', text: t.text, mode: t.mode })),
+            objectivesSummary: objectivesSummary(mission, s),
+            model,
+            maxOutputTokens: tenant.quotas.maxOutputTokens,
+            signal,
+          }),
         );
         ai = r.output;
         aiStatus = 'ok';
-        void recordUsage(deps, tenant, { kind: 'assess', uid: m.uid, sessionId, courseId: s.courseId, model, ...r.usage, ok: true, latencyMs: Date.now() - started });
+        // Stored with the grade: different AIs grade differently, so a score must be traceable to its AI.
+        gradedBy = `${r.provider}:${r.model}`;
       } catch (e) {
-        console.error('AI assessment failed', e);
+        console.error(`AI assessment failed: ${safeErrorText(e)}`);
         aiStatus = 'failed';
-        void recordUsage(deps, tenant, { kind: 'assess', uid: m.uid, sessionId, courseId: s.courseId, model, ok: false, latencyMs: Date.now() - started });
       }
     }
     for (const k of ['comprehension', 'grammar', 'vocabulary'] as const) {
@@ -162,7 +161,8 @@ export async function completeSession(deps: Deps, m: Member, sessionId: string):
         missionId: mission.id,
         missionVersion: s.missionVersion,
         level: mission.level,
-        courseId: s.courseId,
+        // The class of the assignment. Free play has a class for its cost only (see startSession).
+        courseId: s.assignmentId ? s.courseId : null,
         missionCompleted,
         objectivesMet: metRequiredCount(mission, s.state),
         objectivesRequired: requiredObjectiveCount(mission),
@@ -186,7 +186,7 @@ export async function completeSession(deps: Deps, m: Member, sessionId: string):
         recommendation,
         xpAwarded: xp,
         newAchievements,
-        versions: { rubric: RUBRIC_VERSION, prompt: PROMPT_VERSION, model: aiStatus === 'ok' ? `${deps.ai.name}:${model}` : 'none', mission: s.missionVersion },
+        versions: { rubric: RUBRIC_VERSION, prompt: PROMPT_VERSION, model: gradedBy, mission: s.missionVersion },
         teacherReview: null,
         finalPercent: percent,
         disclaimer: ASSESSMENT_DISCLAIMER,

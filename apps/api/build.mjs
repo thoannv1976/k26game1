@@ -1,4 +1,5 @@
 // Bundles the API (and @ecs/shared + mission content) into dist/server.js for Cloud Run.
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 await build({
@@ -15,7 +16,7 @@ await build({
     {
       name: 'bundle-workspace',
       setup(b) {
-        b.onResolve({ filter: /^@ecs\/shared$/ }, () => ({ path: new URL('../../packages/shared/src/index.ts', import.meta.url).pathname }));
+        b.onResolve({ filter: /^@ecs\/shared$/ }, () => ({ path: fileURLToPath(new URL('../../packages/shared/src/index.ts', import.meta.url)) }));
       },
     },
   ],

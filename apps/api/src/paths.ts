@@ -21,6 +21,8 @@ export const paths = (db: Firestore) => ({
   counters: (t: string) => db.collection(`tenants/${t}/usage_counters`),
   counter: (t: string, id: string) => db.doc(`tenants/${t}/usage_counters/${id}`),
   usageLogs: (t: string) => db.collection(`tenants/${t}/usage_logs`),
+  usageDaily: (t: string) => db.collection(`tenants/${t}/usage_daily`),
+  benchmarks: (t: string) => db.collection(`tenants/${t}/ai_benchmarks`),
   auditLogs: (t: string) => db.collection(`tenants/${t}/audit_logs`),
   locations: () => db.collection('locations'),
   platformAudit: () => db.collection('platform_audit_logs'),

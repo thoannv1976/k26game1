@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AI_PROVIDERS, findModel, type AiProviderId } from './aiCatalog.js';
+import type { PlatformControls } from './controls.js';
 
 /* ------------------------------------------------------------------ */
 /* Basic enums                                                         */
@@ -207,26 +209,66 @@ export const PricingSchema = z.object({
 });
 export type Pricing = z.infer<typeof PricingSchema>;
 
-export const AiConfigSchema = z.object({
-  model: z.string().min(3),
-  assessmentModel: z.string().min(3),
-  temperature: z.number().min(0).max(1.5),
-  historyTurns: z.number().int().min(2).max(40),
-  defaultAccent: z.enum(['en-US', 'en-GB', 'mission']),
-  /** Keep student audio this many days (0 = do not store audio). */
-  audioRetentionDays: z.number().int().min(0).max(365),
-  pricing: PricingSchema,
-});
+const ProviderSchema = z.enum(AI_PROVIDERS);
+export const AiChoiceSchema = z.object({ provider: ProviderSchema, model: z.string().min(3) });
+export type AiChoice = z.infer<typeof AiChoiceSchema>;
+
+const PriceOverrideSchema = z.object({ input: z.number().min(0), output: z.number().min(0), cacheRead: z.number().min(0), cacheWrite: z.number().min(0) });
+
+export const AiConfigSchema = z
+  .object({
+    model: z.string().min(3),
+    assessmentModel: z.string().min(3),
+    temperature: z.number().min(0).max(1.5),
+    historyTurns: z.number().int().min(2).max(40),
+    defaultAccent: z.enum(['en-US', 'en-GB', 'mission']),
+    /** Keep student audio this many days (0 = do not store audio). */
+    audioRetentionDays: z.number().int().min(0).max(365),
+    /** Speech prices, plus the token price used for models that are not in the catalogue. */
+    pricing: PricingSchema,
+    /** Providers this school allows. Anything outside Google is off until an admin turns it on. */
+    enabledProviders: z.array(ProviderSchema).min(1).default(['vertex']),
+    provider: ProviderSchema.default('vertex'),
+    assessmentProvider: ProviderSchema.default('vertex'),
+    /** Used when the main AI fails. */
+    fallback: AiChoiceSchema.nullable().default(null),
+    /** Off by default: different models grade differently. */
+    assessmentFallback: AiChoiceSchema.nullable().default(null),
+    /** School-specific prices (USD per 1M tokens) by model id. */
+    modelPrices: z.record(z.string(), PriceOverrideSchema).default({}),
+    /** 0 = do not show VND. */
+    usdToVnd: z.number().min(0).max(1_000_000).default(0),
+  })
+  .superRefine((c, ctx) => {
+    const choices: [string, AiProviderId, string][] = [
+      ['model', c.provider, c.model],
+      ['assessmentModel', c.assessmentProvider, c.assessmentModel],
+    ];
+    if (c.fallback) choices.push(['fallback', c.fallback.provider, c.fallback.model]);
+    if (c.assessmentFallback) choices.push(['assessmentFallback', c.assessmentFallback.provider, c.assessmentFallback.model]);
+    for (const [path, provider, model] of choices) {
+      if (!c.enabledProviders.includes(provider)) ctx.addIssue({ code: 'custom', path: [path], message: `${provider} is not enabled for this school` });
+      const known = findModel(model);
+      if (known && known.provider !== provider) ctx.addIssue({ code: 'custom', path: [path], message: `${model} does not belong to ${provider}` });
+    }
+  });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
 export const DEFAULT_AI_CONFIG: AiConfig = {
-  model: 'gemini-2.5-flash',
-  assessmentModel: 'gemini-2.5-flash',
+  model: 'gemini-3-flash-preview',
+  assessmentModel: 'gemini-3-flash-preview',
   temperature: 0.7,
   historyTurns: 16,
   defaultAccent: 'mission',
   audioRetentionDays: 30,
-  // Reference prices (USD) – review against the current Google Cloud price list.
-  pricing: { inputTokensPer1M: 0.3, outputTokensPer1M: 2.5, sttPerMinute: 0.016, ttsPer1MChars: 16 },
+  // Token prices come from the model catalogue (aiCatalog.ts); these two cover models missing from it.
+  pricing: { inputTokensPer1M: 0.5, outputTokensPer1M: 3, sttPerMinute: 0.016, ttsPer1MChars: 16 },
+  enabledProviders: ['vertex'],
+  provider: 'vertex',
+  assessmentProvider: 'vertex',
+  fallback: null,
+  assessmentFallback: null,
+  modelPrices: {},
+  usdToVnd: 0,
 };
 
 export interface TenantDoc {
@@ -237,6 +279,10 @@ export interface TenantDoc {
   aiConfig: AiConfig;
   active: boolean;
   createdAt: string;
+  /** Limits set by the platform owner; missing = DEFAULT_CONTROLS. Never written by school routes. */
+  controls?: Partial<PlatformControls>;
+  /** Accounts the platform owner approved as administrators of this school. */
+  adminUids?: string[];
 }
 
 export interface UserDoc {

@@ -1,4 +1,6 @@
+export * from './aiCatalog.js';
 export * from './schemas.js';
+export * from './controls.js';
 export * from './engine.js';
 export * from './locations.js';
 export * from './missions.js';

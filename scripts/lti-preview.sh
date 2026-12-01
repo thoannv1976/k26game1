@@ -40,7 +40,7 @@ gcloud run deploy ecs-api-lti-preview --project "${PROJECT_ID}" "${ACCOUNT_ARGS[
   --service-account "${SA}" --allow-unauthenticated \
   --memory 1Gi --cpu 1 --concurrency 40 --timeout 120 --min-instances 0 --max-instances 3 \
   --set-env-vars "^|^NODE_ENV=production|GCP_PROJECT_ID=${PROJECT_ID}|VERTEX_LOCATION=global|AUDIO_BUCKET=${PROJECT_ID}-audio|GEMINI_MODEL=${GEMINI_MODEL:-gemini-3-flash-preview}|LMS_SERVICE_ACCOUNTS=vstep-api@${PROJECT_ID}.iam.gserviceaccount.com|LOG_LEVEL=info|LTI_ENABLED=true|LTI_HUB_URL=${HUB_URL}|LTI_GAME_ID=k26game1|LTI_TENANT_MAP=${LTI_TENANT_MAP}" \
-  --update-secrets "LTI_GAME_SECRET=unigamehub-secret:latest"
+  --update-secrets "LTI_GAME_SECRET=unigamehub-secret:latest${OPENAI_SECRET_NAME:+,OPENAI_API_KEY=${OPENAI_SECRET_NAME}:latest}${ANTHROPIC_SECRET_NAME:+,ANTHROPIC_API_KEY=${ANTHROPIC_SECRET_NAME}:latest}"
 
 echo "==> 5/6 Build web (reads apps/web/.env.production.local)"
 npm run build --workspace @ecs/web

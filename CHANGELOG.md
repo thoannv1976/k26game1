@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.4.0 – unreleased (branch claude/ai-usage-multi-provider)
+
+### Added
+- Several AI providers: Gemini, OpenAI (Responses API) and Claude (Messages API). Each school chooses the main AI, the fallback AI and the
+  grading AI in Admin → AI. OpenAI and Claude are off until an admin enables them and need a key from Secret Manager.
+- Automatic fallback when the main AI fails (billing, key, rate limit, server error, timeout, bad answer), with a circuit breaker.
+- Usage report: date range, filters (provider, model, course), tokens, LLM / speech costs, cost per game, error and fallback rates, VND,
+  red alert for unpaid billing or a bad key, and more CSV columns.
+- "Compare AIs" page: what the real tokens would cost on every model (no AI call), and the real cost per AI.
+- Measured comparison on the same page: 2–4 models, 17 fixed samples from M01–M06 (no student data); cost, latency, valid answers,
+  objectives found, wrong credits and grading differences; CSV. Hard limit of 0.50 USD per run, enforced by the server before every call.
+- Model price list with effective dates; every log entry keeps the price it was recorded with. Daily totals in `usage_daily`.
+- `scripts/set-role.mts` (dry run by default, audit log).
+- Cost control by the platform owner, per school (Platform page → Limits): hard monthly limit in USD, allowed providers and models, prices,
+  and the list of school administrators. `scripts/set-platform-admin.mts` appoints the owner's account (dry run by default).
+- Cost of all schools on one page (totals only, CSV). Teachers see the cost of their own class.
+
+### Changed
+- Free play (no assignment) counts towards the cost and budget of the student's class when the student has exactly one. Staff play and
+  students with several classes count for the school only. Assessments and LMS evidence are unchanged.
+- Costs are priced per model. Old entries are shown with a recalculated cost; stored figures are not changed.
+- Every AI attempt is logged with provider, model and error kind. Permanent errors are not retried and timed-out calls are cancelled.
+- `GEMINI_MODEL` no longer overrides a school's model: it only replaces models retired by Google. It is required for deployment
+  (the old default `gemini-2.5-flash` was retired on 2026-12-01).
+- The consent text says which AI providers may receive the dialogue text.
+- A school can lower its budget but not pass the owner's limit, also with `warn_only`; schools no longer edit prices. The limit also covers
+  starting a game, connection tests and measured comparisons. Default limit: 100 USD (the former default budget), Google only.
+- School administrators are appointed by the platform owner only (accounts of the school that are teachers). `school_admin` claims, which
+  are shared with Games 2 and 3, no longer give admin rights in this game by themselves; appointing someone here does not change the claims.
+
+### Fixed
+- Usage writes are awaited (Cloud Run could stop before they finished). The API build works on Windows.
+- A school admin could set their own budget to 100,000 USD, or the prices to 0 so that the budget was never reached.
+- Adding an existing account again follows the rules for administrator accounts.
+- "Reset password" in Admin → Users, and adding an existing account again without a course, always failed. Resetting works, but not for
+  other administrators of the school or the platform owner.
+- Feedback no longer lists grammar corrections that are identical to what the student said.
+- AI failures are logged without provider messages that can contain part of an API key.
+
 ## 1.3.0 – unreleased (branch feature/lti-sso)
 
 ### Added

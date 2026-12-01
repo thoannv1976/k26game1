@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { AiConfigSchema, LevelSchema, QuotaConfigSchema, RoleSchema, toCsv, type CourseDoc, type UserDoc } from '@ecs/shared';
+import { AI_PROVIDERS, AiChoiceSchema, AiConfigSchema, LevelSchema, QuotaConfigSchema, RoleSchema, allowedModelIds, controlsOf, isAllowed, toCsv, type AiChoice, type CourseDoc, type TenantDoc, type UserDoc } from '@ecs/shared';
 import { parseBody } from '../app.js';
 import { requireTenantMember } from '../auth.js';
 import type { Deps } from '../deps.js';
@@ -9,7 +9,12 @@ import { ApiError, notFound } from '../errors.js';
 import { paths } from '../paths.js';
 import { getTenant } from '../tenants.js';
 import { audit } from '../audit.js';
-import { monthKey, recordUsage } from '../quota.js';
+import { classifyAiError, safeErrorText } from '../ai/errors.js';
+import { providerFor } from '../ai/router.js';
+import { assertBudget, monthCost, monthKey, recordUsage } from '../quota.js';
+import { withTimeout } from '../services/retry.js';
+import { cancelBenchmark, getBenchmark, listBenchmarks, benchmarkOptions, runView, startBenchmark, stepBenchmark } from '../services/benchmark.js';
+import { LOG_LIMIT, MAX_REPORT_DAYS, addDays, compareEstimate, isRealDay, monthRange, providerOf, recalculated, usageReport, type StoredLog } from '../services/usageReport.js';
 import { NewUserSchema, deleteUserData, parseUserCsv, provisionUser } from '../services/users.js';
 import { approveMission, getMissionAdmin, listMissionsAdmin, saveMissionDraft, seedBuiltinMissions, setMissionArchived } from '../services/missions.js';
 
@@ -18,6 +23,9 @@ const CONTENT_EDITORS = ['teacher', 'school_admin'] as const;
 
 export async function adminRoutes(app: FastifyInstance, deps: Deps) {
   const p = paths(deps.db);
+
+  const noNewAdmins = () => new ApiError('FORBIDDEN', 'Only the platform administrator can appoint school administrators');
+  const overCap = (cap: number) => new ApiError('VALIDATION', 'Invalid request', [{ path: 'monthlyBudgetUsd', message: `The limit set by the platform administrator is $${cap}` }]);
 
   /* ---------------- users ---------------- */
   app.get('/api/admin/users', async (req) => {
@@ -34,6 +42,7 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/users', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
     const body = parseBody(NewUserSchema, req.body);
+    if (body.role === 'school_admin') throw noNewAdmins();
     const r = await provisionUser(deps, { id: m.tenantId }, body);
     await audit(deps, m, m.tenantId, 'user.create', r.uid, { email: body.email, role: body.role });
     return { uid: r.uid, created: r.created, temporaryPassword: r.password };
@@ -48,6 +57,7 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
     const results: { email: string; uid?: string; created?: boolean; temporaryPassword?: string | null; error?: string }[] = [];
     for (const row of rows) {
       try {
+        if (row.role === 'school_admin') throw noNewAdmins();
         const r = await provisionUser(deps, { id: m.tenantId }, row);
         results.push({ email: row.email, uid: r.uid, created: r.created, temporaryPassword: r.password });
       } catch (e) {
@@ -76,8 +86,21 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
     const user = (await ref.get()).data() as UserDoc | undefined;
     if (!user) throw notFound('User');
     if (uid === m.uid && (body.role || body.disabled)) throw new ApiError('VALIDATION', 'You cannot change your own role or disable yourself');
+    if (body.role && body.role !== user.role) {
+      if (body.role === 'school_admin') throw noNewAdmins();
+      const t = (await p.tenant(m.tenantId).get()).data() as TenantDoc;
+      if (t.adminUids?.includes(uid)) throw new ApiError('FORBIDDEN', 'Only the platform administrator can change the role of this administrator');
+    }
     const { resetPassword, ...fields } = body;
-    await ref.update(fields);
+    // A new password lets the caller sign in as that person, so it is not given for administrators (other than oneself).
+    if (resetPassword && uid !== m.uid) {
+      const t = (await p.tenant(m.tenantId).get()).data() as TenantDoc;
+      const claims = (await deps.auth.getUser(uid)).customClaims ?? {};
+      if (user.role === 'school_admin' || t.adminUids?.includes(uid) || claims.role === 'platform_admin') {
+        throw new ApiError('FORBIDDEN', 'The password of an administrator cannot be reset here');
+      }
+    }
+    if (Object.keys(fields).length) await ref.update(fields); // Firestore refuses an empty update
     if (body.role) await deps.auth.setCustomUserClaims(uid, { tenantId: m.tenantId, role: body.role });
     if (body.disabled !== undefined) {
       await deps.auth.updateUser(uid, { disabled: body.disabled });
@@ -140,9 +163,15 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
     }
   }
 
+  async function checkCourseBudget(tenantId: string, budget: number | null | undefined) {
+    const cap = controlsOf(await getTenant(deps, tenantId)).monthlyCapUsd;
+    if (budget && budget > cap) throw overCap(cap);
+  }
+
   app.post('/api/admin/courses', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
     const body = parseBody(CourseInput, req.body);
+    await checkCourseBudget(m.tenantId, body.monthlyBudgetUsd);
     await validateMembers(m.tenantId, body.teacherIds, 'teacher');
     await validateMembers(m.tenantId, body.studentIds, 'student');
     const ref = p.courses(m.tenantId).doc();
@@ -159,6 +188,7 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
     const ref = p.course(m.tenantId, (req.params as { id: string }).id);
     const before = (await ref.get()).data() as CourseDoc | undefined;
     if (!before) throw notFound('Course');
+    if (body.monthlyBudgetUsd !== before.monthlyBudgetUsd) await checkCourseBudget(m.tenantId, body.monthlyBudgetUsd);
     if (body.teacherIds) await validateMembers(m.tenantId, body.teacherIds, 'teacher');
     if (body.studentIds) await validateMembers(m.tenantId, body.studentIds, 'student');
     const after = { ...before, ...body };
@@ -228,12 +258,37 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/settings', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
     const t = await getTenant(deps, m.tenantId);
-    return { tenant: { id: t.id, name: t.name, allowedEmailDomains: t.allowedEmailDomains }, aiConfig: t.aiConfig, quotas: t.quotas, modelOverride: deps.config.geminiModel };
+    const controls = controlsOf(t);
+    return {
+      tenant: { id: t.id, name: t.name, allowedEmailDomains: t.allowedEmailDomains },
+      aiConfig: t.aiConfig,
+      quotas: t.quotas,
+      providers: AI_PROVIDERS.map((id) => ({ id, configured: Boolean(providerFor(deps, id)), allowed: controls.allowedProviders.includes(id) })),
+      limits: { monthlyCapUsd: controls.monthlyCapUsd, models: allowedModelIds(controls) },
+    };
   });
 
   app.put('/api/admin/ai-config', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
-    const body = parseBody(AiConfigSchema, req.body);
+    const input = parseBody(AiConfigSchema, req.body);
+    const t = await getTenant(deps, m.tenantId);
+    const controls = controlsOf(t);
+    // Prices and the list of providers belong to the platform owner.
+    const body = { ...input, pricing: t.aiConfig.pricing, modelPrices: t.aiConfig.modelPrices };
+    const choices: [string, AiChoice | null][] = [
+      ['model', { provider: body.provider, model: body.model }],
+      ['assessmentModel', { provider: body.assessmentProvider, model: body.assessmentModel }],
+      ['fallback', body.fallback],
+      ['assessmentFallback', body.assessmentFallback],
+    ];
+    const denied = [
+      ...choices.filter(([, x]) => x && !isAllowed(controls, x)).map(([path, x]) => ({ path, message: `${x!.model} is not allowed for this school` })),
+      ...body.enabledProviders.filter((id) => !controls.allowedProviders.includes(id)).map((id) => ({ path: 'enabledProviders', message: `${id} is not allowed for this school` })),
+    ];
+    if (denied.length) throw new ApiError('VALIDATION', 'Invalid request', denied);
+    const chosen = [body.provider, body.assessmentProvider, body.fallback?.provider, body.assessmentFallback?.provider];
+    const missing = chosen.find((id) => id && !providerFor(deps, id));
+    if (missing) throw new ApiError('VALIDATION', 'Invalid request', [{ path: 'provider', message: `${missing} has no API key on the server` }]);
     await p.tenant(m.tenantId).update({ aiConfig: body });
     await audit(deps, m, m.tenantId, 'settings.ai_config', m.tenantId, body as unknown as Record<string, unknown>);
     return { aiConfig: body };
@@ -242,6 +297,8 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/admin/quotas', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
     const body = parseBody(QuotaConfigSchema, req.body);
+    const cap = controlsOf(await getTenant(deps, m.tenantId)).monthlyCapUsd;
+    if (body.monthlyBudgetUsd > cap) throw overCap(cap);
     await p.tenant(m.tenantId).update({ quotas: body });
     await audit(deps, m, m.tenantId, 'settings.quotas', m.tenantId, body);
     return { quotas: body };
@@ -258,76 +315,122 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/health/ai', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
     const t = await getTenant(deps, m.tenantId);
-    const model = deps.config.geminiModel ?? t.aiConfig.model;
+    const body = parseBody(z.object({ provider: z.enum(AI_PROVIDERS).optional(), model: z.string().min(3).max(100).optional() }), req.body ?? {});
+    const provider = body.provider ?? t.aiConfig.provider;
+    const model = body.model ?? t.aiConfig.model;
+    if (!isAllowed(controlsOf(t), { provider, model })) throw new ApiError('FORBIDDEN', `${model} is not allowed for this school`);
+    assertBudget(t, await monthCost(deps, m.tenantId));
+    const ai = providerFor(deps, provider);
+    if (!ai) return { ok: false, provider, model, error: 'NOT_CONFIGURED', latencyMs: 0 };
     const started = Date.now();
+    const base = { kind: 'ping' as const, uid: m.uid, sessionId: null, courseId: null, provider: ai.name, model };
     try {
-      const reply = await deps.ai.ping(model);
-      void recordUsage(deps, t, { kind: 'ping', uid: m.uid, sessionId: null, courseId: null, model, inputTokens: 10, outputTokens: 5, ok: true });
-      return { ok: true, provider: deps.ai.name, model, reply, latencyMs: Date.now() - started, stt: deps.stt.name, tts: deps.tts.name };
+      const r = await withTimeout((signal) => ai.ping(model, signal), deps.config.aiTimeoutMs);
+      const latencyMs = Date.now() - started;
+      const { parts: _parts, ...tokens } = r.usage;
+      await recordUsage(deps, t, { ...base, ...tokens, ok: true, latencyMs });
+      return { ok: true, provider: ai.name, model, reply: r.text, latencyMs, usage: tokens, stt: deps.stt.name, tts: deps.tts.name };
     } catch (e) {
-      return { ok: false, provider: deps.ai.name, model, error: (e as Error).message, latencyMs: Date.now() - started };
+      const errorCode = classifyAiError(e);
+      req.log.error(`AI ping failed: ${ai.name} ${model} ${errorCode}: ${safeErrorText(e)}`);
+      await recordUsage(deps, t, { ...base, ok: false, errorCode, latencyMs: Date.now() - started });
+      // Only the kind of error: provider messages can contain part of the API key.
+      return { ok: false, provider: ai.name, model, error: errorCode, latencyMs: Date.now() - started };
     }
   });
 
   /* ---------------- usage & reports ---------------- */
-  async function usageFor(tenantId: string, month: string) {
-    const snap = await p.usageLogs(tenantId).where('month', '==', month).limit(20000).get();
-    const byKind: Record<string, { calls: number; costUsd: number; failures: number }> = {};
-    const byDay: Record<string, { calls: number; costUsd: number }> = {};
-    const byUser: Record<string, { calls: number; costUsd: number }> = {};
-    let inputTokens = 0, outputTokens = 0, sttSeconds = 0, ttsChars = 0, costUsd = 0;
-    for (const d of snap.docs) {
-      const u = d.data() as { kind: string; day: string; uid: string; costUsd: number; ok: boolean; inputTokens?: number; outputTokens?: number; sttSeconds?: number; ttsChars?: number };
-      (byKind[u.kind] ??= { calls: 0, costUsd: 0, failures: 0 }).calls++;
-      byKind[u.kind]!.costUsd += u.costUsd;
-      if (!u.ok) byKind[u.kind]!.failures++;
-      (byDay[u.day] ??= { calls: 0, costUsd: 0 }).calls++;
-      byDay[u.day]!.costUsd += u.costUsd;
-      (byUser[u.uid] ??= { calls: 0, costUsd: 0 }).calls++;
-      byUser[u.uid]!.costUsd += u.costUsd;
-      inputTokens += u.inputTokens ?? 0;
-      outputTokens += u.outputTokens ?? 0;
-      sttSeconds += u.sttSeconds ?? 0;
-      ttsChars += u.ttsChars ?? 0;
-      costUsd += u.costUsd;
-    }
-    return { month, entries: snap.size, totals: { costUsd, inputTokens, outputTokens, sttSeconds, ttsChars }, byKind, byDay, byUser };
+  const Day = z.string().regex(/^\d{8}$/).refine(isRealDay, 'Not a date');
+  const Period = z.object({ month: z.string().regex(/^\d{4}(0[1-9]|1[0-2])$/).optional(), from: Day.optional(), to: Day.optional() });
+  const UsageQuery = Period.extend({ provider: z.string().max(40).optional(), model: z.string().max(100).optional(), courseId: z.string().max(100).optional() });
+
+  /** from + to, or a whole month (default: this month). */
+  function period(q: z.infer<typeof Period>): { from: string; to: string } {
+    if (!q.from || !q.to) return monthRange(q.month ?? monthKey(deps.now()));
+    if (q.from > q.to || addDays(q.from, MAX_REPORT_DAYS) <= q.to) throw new ApiError('VALIDATION', `Choose a period of 1 to ${MAX_REPORT_DAYS} days`);
+    return { from: q.from, to: q.to };
   }
 
   app.get('/api/admin/usage', async (req) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
-    const q = parseBody(z.object({ month: z.string().regex(/^\d{6}$/).optional() }), req.query);
-    const month = q.month ?? monthKey(deps.now());
-    const [t, usage, users] = await Promise.all([getTenant(deps, m.tenantId), usageFor(m.tenantId, month), p.users(m.tenantId).get()]);
-    const names = new Map(users.docs.map((d) => [d.id, (d.data() as UserDoc).displayName]));
-    const topUsers = Object.entries(usage.byUser)
-      .map(([uid, v]) => ({ uid, name: names.get(uid) ?? uid, ...v }))
-      .sort((a, b) => b.costUsd - a.costUsd)
-      .slice(0, 20);
-    const budget = t.quotas.monthlyBudgetUsd;
-    return {
-      ...usage,
-      byUser: undefined,
-      topUsers,
-      budget: { monthlyBudgetUsd: budget, usedRatio: budget > 0 ? usage.totals.costUsd / budget : 0, warnRatio: t.quotas.warnRatio, policy: t.quotas.onBudgetExceeded },
-      note: 'Costs are estimates from the configured price table; check the Google Cloud billing report for actual charges.',
-    };
+    const q = parseBody(UsageQuery, req.query);
+    return usageReport(deps, await getTenant(deps, m.tenantId), { ...q, ...period(q) });
+  });
+
+  app.get('/api/admin/ai-compare', async (req) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const { from, to } = period(parseBody(Period, req.query));
+    return compareEstimate(deps, await getTenant(deps, m.tenantId), from, to);
+  });
+
+  /* ---- measured comparison: calls the AIs for real, at most BENCHMARK_CAP_USD per run ---- */
+  app.get('/api/admin/ai-benchmarks', async (req) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const t = await getTenant(deps, m.tenantId);
+    return { options: benchmarkOptions(deps, t), runs: await listBenchmarks(deps, t) };
+  });
+
+  app.post('/api/admin/ai-benchmarks', async (req) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const body = parseBody(z.object({ models: z.array(AiChoiceSchema).max(10), confirmedUsd: z.number().min(0) }), req.body);
+    const t = await getTenant(deps, m.tenantId);
+    const run = await startBenchmark(deps, m, t, body.models, body.confirmedUsd);
+    await audit(deps, m, m.tenantId, 'ai_benchmark.start', run.id, { models: run.models.map((x) => x.model), estimateUsd: run.estimateUsd, capUsd: run.capUsd });
+    return { run: runView(run, t) };
+  });
+
+  app.post('/api/admin/ai-benchmarks/:id/step', async (req) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const t = await getTenant(deps, m.tenantId);
+    return { run: runView(await stepBenchmark(deps, m, t, (req.params as { id: string }).id), t) };
+  });
+
+  app.post('/api/admin/ai-benchmarks/:id/cancel', async (req) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const t = await getTenant(deps, m.tenantId);
+    const run = await cancelBenchmark(deps, m.tenantId, (req.params as { id: string }).id);
+    await audit(deps, m, m.tenantId, 'ai_benchmark.cancel', run.id, { spentUsd: run.spentUsd });
+    return { run: runView(run, t) };
+  });
+
+  app.get('/api/admin/ai-benchmarks/:id/csv', async (req, reply) => {
+    const m = requireTenantMember(req.authUser, [...ADMIN]);
+    const run = await getBenchmark(deps, m.tenantId, (req.params as { id: string }).id);
+    await audit(deps, m, m.tenantId, 'export.ai_benchmark', run.id, {});
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="ai-comparison-${run.createdAt.slice(0, 10)}.csv"`)
+      .send(
+        toCsv(
+          ['sample', 'provider', 'model', 'status', 'error_code', 'input_tokens', 'output_tokens', 'cost_usd', 'latency_ms', 'expected_objectives', 'credited_objectives', 'score_percent'],
+          Object.values(run.results).map((r) => [r.sample, r.provider, r.model, r.ok ? 'ok' : 'failed', r.errorCode ?? '', r.inputTokens, r.outputTokens, r.costUsd.toFixed(6), r.latencyMs, r.expected.join(' '), r.credited.join(' '), r.score ?? '']),
+        ),
+      );
   });
 
   app.get('/api/admin/usage.csv', async (req, reply) => {
     const m = requireTenantMember(req.authUser, [...ADMIN]);
-    const q = parseBody(z.object({ month: z.string().regex(/^\d{6}$/).optional() }), req.query);
-    const month = q.month ?? monthKey(deps.now());
-    const snap = await p.usageLogs(m.tenantId).where('month', '==', month).limit(20000).get();
-    const rows = snap.docs.map((d) => {
-      const u = d.data();
-      return [u.at, u.kind, u.uid, u.courseId ?? '', u.sessionId ?? '', u.model ?? '', u.inputTokens ?? 0, u.outputTokens ?? 0, u.sttSeconds ?? 0, u.ttsChars ?? 0, Number(u.costUsd ?? 0).toFixed(6), u.ok ? 'ok' : 'failed'];
-    });
-    await audit(deps, m, m.tenantId, 'export.usage', month, { rows: rows.length });
+    const q = parseBody(UsageQuery, req.query);
+    const { from, to } = period(q);
+    const snap = await p.usageLogs(m.tenantId).where('day', '>=', from).where('day', '<=', to).limit(LOG_LIMIT).get();
+    const rows = snap.docs
+      .map((d) => d.data() as StoredLog)
+      .filter((u) => (!q.provider || providerOf(u) === q.provider) && (!q.model || u.model === q.model) && (!q.courseId || u.courseId === q.courseId))
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .map((u) => [
+        u.at, u.kind, u.uid, u.courseId ?? '', u.sessionId ?? '', providerOf(u), u.model ?? '', u.inputTokens ?? 0, u.cachedInputTokens ?? 0, u.outputTokens ?? 0, u.sttSeconds ?? 0, u.ttsChars ?? 0,
+        u.unitPrice?.input ?? '', u.unitPrice?.output ?? '', Number(u.costUsd ?? 0).toFixed(6), recalculated(u).toFixed(6), u.attempt ?? '', u.fallback ? 'yes' : '', u.latencyMs ?? '', u.ok ? 'ok' : 'failed', u.errorCode ?? '',
+      ]);
+    await audit(deps, m, m.tenantId, 'export.usage', `${from}-${to}`, { rows: rows.length, truncated: snap.size >= LOG_LIMIT });
     return reply
       .header('Content-Type', 'text/csv; charset=utf-8')
-      .header('Content-Disposition', `attachment; filename="usage-${month}.csv"`)
-      .send(toCsv(['at', 'kind', 'uid', 'course_id', 'session_id', 'model', 'input_tokens', 'output_tokens', 'stt_seconds', 'tts_chars', 'cost_usd', 'status'], rows));
+      .header('Content-Disposition', `attachment; filename="usage-${from}-${to}.csv"`)
+      .send(
+        toCsv(
+          ['at', 'kind', 'uid', 'course_id', 'session_id', 'provider', 'model', 'input_tokens', 'cached_input_tokens', 'output_tokens', 'stt_seconds', 'tts_chars', 'unit_price_input', 'unit_price_output', 'cost_usd', 'cost_recalculated_usd', 'attempt', 'fallback', 'latency_ms', 'status', 'error_code'],
+          rows,
+        ),
+      );
   });
 
   app.get('/api/admin/audit-logs', async (req) => {

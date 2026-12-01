@@ -4,7 +4,9 @@ Firestore Native mode, vùng `asia-southeast1`. Kiểu dữ liệu chi tiết: `
 Toàn bộ dữ liệu của một trường nằm dưới `tenants/{tenantId}` (multi-tenant). Client **không ghi** trực tiếp (xem `firebase/firestore.rules`).
 
 ```
-tenants/{tenantId}                                  TenantDoc: name, allowedEmailDomains, quotas, aiConfig, active
+tenants/{tenantId}                                  TenantDoc: name, allowedEmailDomains, quotas, aiConfig, active,
+                                                    controls (giới hạn do chủ hệ thống đặt), adminUids[] (quản trị trường
+                                                    được duyệt) – không API nào của trường ghi được hai mục này
   users/{uid}                                       UserDoc: role, email, displayName, studentCode, courseIds, level,
                                                     xp, completedMissionIds, bestPercent, voiceSessions, achievements,
                                                     recordingConsentAt, locale, disabled
@@ -23,8 +25,14 @@ tenants/{tenantId}                                  TenantDoc: name, allowedEmai
                                                     recommendation, xpAwarded, newAchievements, versions, teacherReview, finalPercent
   usage_counters/{id}                               u_{uid}_{yyyymmdd} | t_{yyyymm} | c_{courseId}_{yyyymm}:
                                                     aiCalls, costUsd, tokens, sttSeconds, ttsChars, attempts{missionId}
-  usage_logs/{autoId}                               kind converse|assess|stt|tts|ping, uid, sessionId, model, tokens,
-                                                    sttSeconds, ttsChars, costUsd (ước tính), ok, latencyMs, day, month
+  usage_logs/{autoId}                               kind converse|assess|stt|tts|ping|benchmark, uid, sessionId, provider, model, tokens
+                                                    (vào, ra, cache, suy luận), unitPrice (đơn giá đã dùng), sttSeconds, ttsChars,
+                                                    costUsd (ước tính), ok, errorCode, attempt, fallback, gaveUp, latencyMs, day, month.
+                                                    Mỗi lần thử (kể cả lỗi) là một bản ghi.
+  usage_daily/{yyyymmdd}                            tổng theo ngày: groups{kind~provider~model~courseId}, health{provider}.
+                                                    Báo cáo đọc usage_logs cho tới hết ngày đầu tiên có usage_daily, sau đó đọc usage_daily.
+  ai_benchmarks/{runId}                             lần đo so sánh AI: models, capUsd (0,50), estimateUsd, spentUsd (gồm chi phí tối đa của lượt
+                                                    đang gọi), next/total, status running|done|capped|cancelled, results{mẫu~hãng~model}
   audit_logs/{autoId}                               at, actorUid, actorEmail, actorRole, action, target, details
 platform_audit_logs/{autoId}                        thao tác của quản trị nền tảng
 ```

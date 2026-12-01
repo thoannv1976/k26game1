@@ -5,6 +5,9 @@
 - Firebase Authentication (email/mật khẩu do quản trị cấp; Google Sign-in cho domain trường được khai báo).
 - Vai trò và trường nằm trong **custom claims** `{tenantId, role}`, chỉ backend (Admin SDK) gán.
   Vai trò: `student`, `teacher`, `school_admin`, `platform_admin`.
+  Claims dùng chung với Game 2 và 3, nên claim `school_admin` **chưa đủ** để làm quản trị trường ở game này: tài khoản LMS phải nằm trong
+  `adminUids` của trường; tài khoản trực tiếp phải có vai trò đó trong hồ sơ của Game 1 (`staffRole` trong `apps/api/src/auth.ts`).
+  Firestore Rules vẫn dựa trên claims nhưng chỉ cho đọc, không cho ghi.
 - Backend xác thực ID token ở mọi request với `checkRevoked=true`: tài khoản bị khóa hoặc đổi vai trò mất hiệu lực ngay
   (backend thu hồi refresh token khi khóa/đổi vai trò).
 - Quyền truy cập dữ liệu (kiểm tra ở backend, có test):
@@ -18,7 +21,9 @@
 
 ## AI an toàn
 
-- Mọi lời gọi AI ở backend; không có API key trong frontend/repo (Cloud Run dùng service account + ADC).
+- Mọi lời gọi AI ở backend; không có API key trong frontend/repo (Cloud Run dùng service account + ADC). Khóa OpenAI/Claude (nếu dùng)
+  chỉ nằm ở Secret Manager, không lưu Firestore, không hiện trên web; log và API chỉ ghi **loại lỗi**, vì thông báo lỗi của hãng có thể
+  lộ một phần khóa.
 - Prompt hệ thống riêng cho từng nhiệm vụ; đầu ra JSON có schema và kiểm tra bằng zod; giới hạn token, độ dài câu, số lượt.
 - Lời sinh viên được đặt trong khối dữ liệu có ký hiệu riêng, đã loại ký tự phân cách; prompt ghi rõ đó là dữ liệu, không phải chỉ thị.
   Engine chỉ chấp nhận mục tiêu khi trích dẫn nằm trong câu nói thật của sinh viên → "prompt injection" không thể tự đánh dấu hoàn thành.
@@ -36,6 +41,9 @@
 - Lưu audio theo `audioRetentionDays` của trường (0 = không lưu) + lifecycle bucket tự xóa.
 - Xóa dữ liệu cá nhân theo yêu cầu (Admin), có audit log.
 - Không dùng dữ liệu sinh viên để huấn luyện mô hình (Vertex AI không dùng dữ liệu khách hàng để huấn luyện theo mặc định).
+- OpenAI và Claude **tắt mặc định**, quản trị trường tự bật. Chỉ gửi lời thoại dạng chữ và thông tin nhiệm vụ, không gửi họ tên, email,
+  mã sinh viên; OpenAI được gọi với `store: false`. Âm thanh chỉ qua Google. Trước khi bật, trường cần xem điều khoản dữ liệu của hãng và
+  báo cho sinh viên đã đồng ý ghi âm trước đó (lời đồng ý mới có nêu việc này, nhưng không hỏi lại người đã đồng ý).
 - Xuất CSV có chống CSV/formula injection.
 
 ## Kiểm soát chi phí

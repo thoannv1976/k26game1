@@ -28,6 +28,7 @@ export function ConsentModal({ open, onClose, onAgree, loading }: { open: boolea
           <ul className="list-disc space-y-1 pl-5">
             <li><strong>Ghi gì:</strong> chỉ đoạn âm thanh từ lúc bạn bấm micro đến lúc dừng (tối đa vài chục giây mỗi lượt) và lời thoại được chuyển thành chữ.</li>
             <li><strong>Để làm gì:</strong> chuyển giọng nói thành chữ để nhân vật AI phản hồi, đánh giá kỹ năng Nói và để giảng viên nghe lại, nhận xét.</li>
+            <li><strong>Gửi cho ai:</strong> âm thanh chỉ qua dịch vụ của Google. Lời thoại dạng chữ được gửi tới hãng AI mà trường chọn (Google, OpenAI hoặc Anthropic), không kèm họ tên, email hay mã sinh viên.</li>
             <li><strong>Lưu bao lâu:</strong> theo chính sách lưu trữ của trường (mặc định tự động xóa sau 30 ngày).</li>
             <li><strong>Không</strong> dùng để huấn luyện mô hình AI. Chỉ bạn, giảng viên của lớp và quản trị trường được truy cập.</li>
             <li>Bạn có thể không đồng ý và dùng chế độ gõ chữ (không được tính là minh chứng kỹ năng Nói).</li>
@@ -39,6 +40,7 @@ export function ConsentModal({ open, onClose, onAgree, loading }: { open: boolea
           <ul className="list-disc space-y-1 pl-5">
             <li><strong>What:</strong> only the audio from when you start until you stop the microphone (up to a few dozen seconds per turn) and its transcript.</li>
             <li><strong>Why:</strong> to turn your speech into text so the AI character can reply, to assess your speaking and so your teacher can listen and give feedback.</li>
+            <li><strong>Who receives it:</strong> audio goes to Google services only. The text of the dialogue is sent to the AI provider your school chose (Google, OpenAI or Anthropic), without your name, e-mail or student code.</li>
             <li><strong>Retention:</strong> according to your school's policy (by default deleted automatically after 30 days).</li>
             <li>It is <strong>not</strong> used to train AI models. Only you, your course teachers and school administrators can access it.</li>
             <li>You may decline and use text mode instead (it does not count as speaking evidence).</li>
