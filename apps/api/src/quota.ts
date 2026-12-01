@@ -1,5 +1,6 @@
 import { FieldValue, type Transaction } from 'firebase-admin/firestore';
-import type { Pricing, TenantDoc } from '@ecs/shared';
+import { controlsOf, listPrice, spendingLimit, tokenCost, type AiConfig, type Pricing, type TenantDoc, type TokenPrice } from '@ecs/shared';
+import type { AiErrorCode } from './ai/errors.js';
 import type { Deps } from './deps.js';
 import { ApiError } from './errors.js';
 import { paths } from './paths.js';
@@ -23,6 +24,15 @@ interface CounterData {
   aiCalls?: number;
   costUsd?: number;
   attempts?: Record<string, number>;
+}
+
+/** Stops when the month's cost has reached the owner's limit, or the school's own budget if that one blocks. */
+export function assertBudget(tenant: TenantDoc, costUsd: number): void {
+  if (costUsd >= spendingLimit(tenant.quotas, controlsOf(tenant))) throw new ApiError('BUDGET_EXCEEDED', 'The school AI budget for this month has been reached.');
+}
+
+export async function monthCost(deps: Deps, tenantId: string): Promise<number> {
+  return ((await paths(deps.db).counter(tenantId, `t_${monthKey(deps.now())}`).get()).data() as CounterData | undefined)?.costUsd ?? 0;
 }
 
 export interface QuotaCheck {
@@ -57,16 +67,14 @@ export async function reserveAiCall(
     throw new ApiError('QUOTA_EXCEEDED', `Daily AI limit reached (${q.aiCallsPerStudentPerDay} calls). Try again tomorrow.`);
   }
   const tenantCost = td.costUsd ?? 0;
-  if (q.monthlyBudgetUsd > 0 && tenantCost >= q.monthlyBudgetUsd && q.onBudgetExceeded === 'block') {
-    throw new ApiError('BUDGET_EXCEEDED', 'The school AI budget for this month has been reached.');
-  }
+  assertBudget(tenant, tenantCost);
   const courseCost = cd.costUsd ?? 0;
   if (courseRef && courseBudget && courseCost >= courseBudget && q.onBudgetExceeded === 'block') {
     throw new ApiError('BUDGET_EXCEEDED', 'The course AI budget for this month has been reached.');
   }
   const warning =
     userCalls + 1 >= q.aiCallsPerStudentPerDay * q.warnRatio ||
-    (q.monthlyBudgetUsd > 0 && tenantCost >= q.monthlyBudgetUsd * q.warnRatio) ||
+    tenantCost >= (q.monthlyBudgetUsd || controlsOf(tenant).monthlyCapUsd) * q.warnRatio ||
     Boolean(courseBudget && courseCost >= courseBudget * q.warnRatio);
 
   return {
@@ -91,38 +99,70 @@ export async function reserveAttempt(deps: Deps, tx: Transaction, tenant: Tenant
 }
 
 export interface UsageRecord {
-  kind: 'converse' | 'assess' | 'stt' | 'tts' | 'ping';
+  kind: 'converse' | 'assess' | 'stt' | 'tts' | 'ping' | 'benchmark';
   uid: string;
   sessionId: string | null;
   courseId: string | null;
+  provider?: string;
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   sttSeconds?: number;
   ttsChars?: number;
   ok: boolean;
+  errorCode?: AiErrorCode;
+  /** 1 = first try. */
+  attempt?: number;
+  /** Answered (or tried) by the fallback AI. */
+  fallback?: boolean;
+  /** Last attempt failed: the student got the scripted line, or no AI grade. */
+  gaveUp?: boolean;
   latencyMs?: number;
 }
 
-export function estimateCost(p: Pricing, u: UsageRecord): number {
+/** The owner's price for the model, else the catalogue price on that day, else the owner's generic token price. */
+export function priceFor(p: Pricing, model: string | undefined, day: string, overrides: AiConfig['modelPrices'] = {}): TokenPrice {
+  const own: TokenPrice = { input: p.inputTokensPer1M, output: p.outputTokensPer1M, cacheRead: p.inputTokensPer1M, cacheWrite: p.inputTokensPer1M };
+  return (model && (overrides[model] ?? listPrice(model, day))) || own;
+}
+
+export function estimateCost(p: Pricing, u: UsageRecord, day = dayKey(new Date()), overrides: AiConfig['modelPrices'] = {}): number {
   return (
-    ((u.inputTokens ?? 0) / 1e6) * p.inputTokensPer1M +
-    ((u.outputTokens ?? 0) / 1e6) * p.outputTokensPer1M +
+    tokenCost(priceFor(p, u.model, day, overrides), u) +
     ((u.sttSeconds ?? 0) / 60) * p.sttPerMinute +
     ((u.ttsChars ?? 0) / 1e6) * p.ttsPer1MChars
   );
 }
 
-/** Writes a usage log entry and adds its estimated cost to the counters (best effort). */
+/**
+ * Writes a usage log entry and adds its estimated cost to the counters.
+ * Never throws: accounting must not break a student's turn. Await it – Cloud Run may stop the CPU
+ * as soon as the response is sent, and an un-awaited write can be lost.
+ */
 export async function recordUsage(deps: Deps, tenant: TenantDoc, u: UsageRecord): Promise<void> {
+  try {
+    await writeUsage(deps, tenant, u);
+  } catch (e) {
+    console.error('usage log failed', e);
+  }
+}
+
+async function writeUsage(deps: Deps, tenant: TenantDoc, u: UsageRecord): Promise<void> {
   const p = paths(deps.db);
   const now = deps.now();
-  const cost = estimateCost(tenant.aiConfig.pricing, u);
+  const { pricing, modelPrices } = tenant.aiConfig;
+  const price = priceFor(pricing, u.model, dayKey(now), modelPrices);
+  const cost = estimateCost(pricing, u, dayKey(now), modelPrices);
   const ids = counterIds(u.uid, u.courseId, now);
   const batch = deps.db.batch();
   batch.create(p.usageLogs(tenant.id).doc(), {
     ...u,
     costUsd: cost,
+    // The price used is stored with the entry, so a later price change never rewrites history.
+    ...(u.model ? { unitPrice: price } : {}),
     at: now.toISOString(),
     day: dayKey(now),
     month: monthKey(now),
@@ -137,9 +177,37 @@ export async function recordUsage(deps: Deps, tenant: TenantDoc, u: UsageRecord)
   batch.set(p.counter(tenant.id, ids.userDay), { ...inc, uid: u.uid, day: dayKey(now) }, { merge: true });
   batch.set(p.counter(tenant.id, ids.tenantMonth), { ...inc, month: monthKey(now) }, { merge: true });
   if (ids.courseMonth) batch.set(p.counter(tenant.id, ids.courseMonth), { ...inc, courseId: u.courseId, month: monthKey(now) }, { merge: true });
-  try {
-    await batch.commit();
-  } catch (e) {
-    console.error('usage log failed', e);
-  }
+
+  // Daily totals: reports do not have to read every log entry.
+  const day = dayKey(now);
+  const provider = u.provider ?? 'unknown';
+  const model = u.model ?? '';
+  const key = [u.kind, provider, model, u.courseId ?? ''].join('~');
+  batch.set(
+    p.usageDaily(tenant.id).doc(day),
+    {
+      day,
+      groups: {
+        [key]: {
+          kind: u.kind,
+          provider,
+          model,
+          courseId: u.courseId,
+          calls: FieldValue.increment(1),
+          failures: FieldValue.increment(u.ok ? 0 : 1),
+          gaveUp: FieldValue.increment(u.gaveUp ? 1 : 0),
+          fallbacks: FieldValue.increment(u.ok && u.fallback ? 1 : 0),
+          ...inc,
+          cachedInputTokens: FieldValue.increment(u.cachedInputTokens ?? 0),
+          // A failed call that was billed counts in the cost, but not as a successful sample.
+          okInputTokens: FieldValue.increment(u.ok ? (u.inputTokens ?? 0) : 0),
+          okOutputTokens: FieldValue.increment(u.ok ? (u.outputTokens ?? 0) : 0),
+          ...(u.errorCode ? { errors: { [u.errorCode]: FieldValue.increment(1) } } : {}),
+        },
+      },
+      health: { [provider]: u.ok ? { lastOkAt: now.toISOString() } : { lastErrorAt: now.toISOString(), lastErrorCode: u.errorCode ?? 'UNKNOWN' } },
+    },
+    { merge: true },
+  );
+  await batch.commit();
 }

@@ -1,10 +1,12 @@
-import { GoogleGenAI, HarmBlockThreshold, HarmCategory, Type, type Schema } from '@google/genai';
-import { AiAssessmentOutputSchema, AiTurnOutputSchema } from '@ecs/shared';
+import { FinishReason, GoogleGenAI, HarmBlockThreshold, HarmCategory, Type, type GenerateContentResponse, type Schema } from '@google/genai';
+import { AiOutputError } from './errors.js';
+import { parseAssessment, parseTurn } from './output.js';
 import {
   buildAssessSystemPrompt,
   buildAssessUserPrompt,
   buildConverseSystemPrompt,
   buildConverseUserPrompt,
+  PING_PROMPT,
 } from './prompts.js';
 import type { AiProvider, AssessInput, ConverseInput, Usage } from './types.js';
 
@@ -99,10 +101,6 @@ function thinking(model: string, budget: number) {
   return capped ? { thinkingConfig: { thinkingBudget: budget } } : {};
 }
 
-function cap<T extends unknown[]>(arr: T | undefined, n: number): T {
-  return (Array.isArray(arr) ? arr.slice(0, n) : []) as T;
-}
-
 export class VertexAiProvider implements AiProvider {
   readonly name = 'vertex';
   private readonly client: GoogleGenAI;
@@ -111,11 +109,20 @@ export class VertexAiProvider implements AiProvider {
     this.client = new GoogleGenAI({ vertexai: true, project, location });
   }
 
-  private usage(meta: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } | undefined): Usage {
+  private usage(meta: GenerateContentResponse['usageMetadata']): Usage {
+    const thoughts = meta?.thoughtsTokenCount ?? 0;
     return {
       inputTokens: meta?.promptTokenCount ?? 0,
-      outputTokens: (meta?.candidatesTokenCount ?? 0) + (meta?.thoughtsTokenCount ?? 0),
+      outputTokens: (meta?.candidatesTokenCount ?? 0) + thoughts,
+      cachedInputTokens: meta?.cachedContentTokenCount ?? 0,
+      reasoningTokens: thoughts,
     };
+  }
+
+  private checkBlocked(res: GenerateContentResponse, usage: Usage) {
+    if (res.promptFeedback?.blockReason || res.candidates?.[0]?.finishReason === FinishReason.SAFETY) {
+      throw new AiOutputError('Blocked by the safety filters', usage, 'REFUSED');
+    }
   }
 
   async converse(input: ConverseInput) {
@@ -123,6 +130,7 @@ export class VertexAiProvider implements AiProvider {
       model: input.model,
       contents: [{ role: 'user', parts: [{ text: buildConverseUserPrompt(input) }] }],
       config: {
+        abortSignal: input.signal,
         systemInstruction: buildConverseSystemPrompt(input.mission, input.state),
         temperature: input.temperature,
         maxOutputTokens: input.maxOutputTokens,
@@ -132,10 +140,9 @@ export class VertexAiProvider implements AiProvider {
         ...thinking(input.model, 0),
       },
     });
-    const text = res.text;
-    if (!text) throw new Error('Empty AI response (possibly blocked by safety filters)');
-    const output = AiTurnOutputSchema.parse(JSON.parse(text));
-    return { output, usage: this.usage(res.usageMetadata) };
+    const usage = this.usage(res.usageMetadata);
+    this.checkBlocked(res, usage);
+    return { output: parseTurn(res.text, usage), usage };
   }
 
   async assess(input: AssessInput) {
@@ -143,6 +150,7 @@ export class VertexAiProvider implements AiProvider {
       model: input.model,
       contents: [{ role: 'user', parts: [{ text: buildAssessUserPrompt(input) }] }],
       config: {
+        abortSignal: input.signal,
         systemInstruction: buildAssessSystemPrompt(input.mission),
         temperature: 0.2,
         maxOutputTokens: Math.max(2048, input.maxOutputTokens),
@@ -152,30 +160,17 @@ export class VertexAiProvider implements AiProvider {
         ...thinking(input.model, 1024),
       },
     });
-    const text = res.text;
-    if (!text) throw new Error('Empty AI assessment response');
-    const raw = JSON.parse(text) as Record<string, unknown>;
-    // Trim arrays to schema limits before strict validation.
-    for (const [k, n] of [
-      ['strengths', 6],
-      ['improvements', 6],
-      ['grammarCorrections', 8],
-      ['vocabularyToReview', 10],
-      ['listeningTips', 5],
-      ['nextPractice', 5],
-    ] as const) {
-      raw[k] = cap(raw[k] as unknown[], n);
-    }
-    const output = AiAssessmentOutputSchema.parse(raw);
-    return { output, usage: this.usage(res.usageMetadata) };
+    const usage = this.usage(res.usageMetadata);
+    this.checkBlocked(res, usage);
+    return { output: parseAssessment(res.text, usage), usage };
   }
 
-  async ping(model: string) {
+  async ping(model: string, signal?: AbortSignal) {
     const res = await this.client.models.generateContent({
       model,
-      contents: [{ role: 'user', parts: [{ text: 'Reply with the single word: ready' }] }],
-      config: { maxOutputTokens: 256, ...thinking(model, 0) },
+      contents: [{ role: 'user', parts: [{ text: PING_PROMPT }] }],
+      config: { abortSignal: signal, maxOutputTokens: 256, ...thinking(model, 0) },
     });
-    return (res.text ?? '').trim();
+    return { text: (res.text ?? '').trim(), usage: this.usage(res.usageMetadata) };
   }
 }

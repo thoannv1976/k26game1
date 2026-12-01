@@ -8,10 +8,11 @@ import { CoursesTab } from './CoursesTab';
 import { MissionsTab } from './MissionsTab';
 import { SettingsTab } from './SettingsTab';
 import { UsageTab } from './UsageTab';
+import { CompareTab } from './CompareTab';
 import { AuditTab } from './AuditTab';
 import { SchoolTab } from './SchoolTab';
 
-const TABS = ['overview', 'users', 'courses', 'missions', 'ai', 'usage', 'audit', 'school'] as const;
+const TABS = ['overview', 'users', 'courses', 'missions', 'ai', 'usage', 'compare', 'audit', 'school'] as const;
 type Tab = (typeof TABS)[number];
 
 export default function AdminPage() {
@@ -45,6 +46,7 @@ export default function AdminPage() {
       {current === 'missions' && <MissionsTab canAdmin />}
       {current === 'ai' && <SettingsTab />}
       {current === 'usage' && <UsageTab />}
+      {current === 'compare' && <CompareTab />}
       {current === 'audit' && <AuditTab />}
       {current === 'school' && <SchoolTab />}
     </div>

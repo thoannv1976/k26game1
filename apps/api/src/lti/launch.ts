@@ -73,21 +73,22 @@ export async function ltiLaunch(deps: Deps, ticket: string): Promise<{ customTok
   }
   const claims = (user.customClaims ?? {}) as { tenantId?: string; role?: Role };
   if (claims.tenantId && claims.tenantId !== tenantId) throw new ApiError('CONFLICT', 'Account belongs to another school');
-  // Never downgrade an admin that was promoted inside the app; never grant admin via LTI.
+  // Never downgrade an admin that was promoted inside another game; never grant admin claims via LTI.
   const role: Role = claims.role === 'school_admin' ? 'school_admin' : ctx.role === 'instructor' ? 'teacher' : 'student';
   if (claims.tenantId !== tenantId || claims.role !== role) {
     await deps.auth.setCustomUserClaims(uid, { ...claims, tenantId, role });
   }
 
-  // 2) Profile.
+  // 2) Profile. Administrators come from the list the platform owner approved (see staffRole in auth.ts).
+  const profileRole: Role = role === 'student' ? 'student' : tenant.adminUids?.includes(uid) ? 'school_admin' : 'teacher';
   const userRef = p.user(tenantId, uid);
   const snap = await userRef.get();
   if (!snap.exists) {
-    await userRef.set(newUserDoc(uid, tenantId, { email: ctx.email ?? '', displayName, role }, now));
+    await userRef.set(newUserDoc(uid, tenantId, { email: ctx.email ?? '', displayName, role: profileRole }, now));
   } else {
     const u = snap.data() as UserDoc;
     if (u.disabled) throw forbidden('Account disabled');
-    await userRef.update({ displayName, role, ...(ctx.email ? { email: ctx.email } : {}) });
+    await userRef.update({ displayName, role: profileRole, ...(ctx.email ? { email: ctx.email } : {}) });
   }
 
   // 3) Course = Moodle course (context), membership by role.

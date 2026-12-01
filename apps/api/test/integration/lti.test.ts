@@ -117,6 +117,34 @@ describe('LTI launch', () => {
     expect((await deps.auth.getUser(uid)).customClaims).toMatchObject({ role: 'teacher' });
   });
 
+  it('gives admin rights to a listed instructor only, and takes them away when Moodle does', async () => {
+    const sub = `u_${randomUUID().slice(0, 12)}`;
+    const open = async (role: string) => {
+      const { customToken } = (await launch(await ticket({ role, gradeTarget: undefined }, sub))).json() as { customToken: string };
+      const uid = (decodeJwt(customToken) as { uid: string }).uid;
+      return { uid, email: '', token: await signInWithCustomToken(customToken) } satisfies TestUser;
+    };
+    const role = async (u: TestUser) => (await deps.db.doc(`tenants/${tenantId}/users/${u.uid}`).get()).data()!.role as string;
+    const usage = async (u: TestUser) => (await api(ctx, u, 'GET', '/api/admin/usage')).status;
+    let u = await open('instructor');
+    expect(await usage(u)).toBe(403);
+    await deps.db.doc(`tenants/${tenantId}`).update({ adminUids: [u.uid] });
+    u = await open('instructor');
+    expect(await usage(u)).toBe(200);
+    expect(await role(u)).toBe('school_admin');
+    expect((await deps.auth.getUser(u.uid)).customClaims).toMatchObject({ role: 'teacher' });
+    // No longer an instructor in Moodle: the list alone is not enough.
+    u = await open('learner');
+    expect(await usage(u)).toBe(403);
+    expect(await role(u)).toBe('student');
+    await deps.db.doc(`tenants/${tenantId}`).update({ adminUids: [] });
+    // school_admin claims set by another game do not count for an LMS account.
+    await deps.auth.setCustomUserClaims(u.uid, { tenantId, role: 'school_admin' });
+    u = await open('instructor');
+    expect(await usage(u)).toBe(403);
+    expect(await role(u)).toBe('teacher');
+  });
+
   it('is invisible when LTI is disabled', async () => {
     const off = await buildApp(createDeps(loadConfig({ env: 'test', projectId: process.env.GCLOUD_PROJECT ?? 'demo-ecs', aiProvider: 'fake', speechProvider: 'fake', ttsProvider: 'fake', blobStore: 'memory' }), { ai: new FakeAiProvider(), blobs: new MemoryBlobStore() }), { logger: false });
     expect((await off.inject({ method: 'POST', url: '/api/lti/launch', payload: { ticket: 'x'.repeat(40) } })).statusCode).toBe(404);

@@ -62,6 +62,10 @@ export async function provisionUser(deps: Deps, tenant: Pick<TenantDoc, 'id'>, i
     if (claims.tenantId && claims.tenantId !== tenant.id) {
       throw new ApiError('CONFLICT', `${input.email} already belongs to another school`);
     }
+    if (claims.role === 'platform_admin') throw new ApiError('CONFLICT', `${input.email} is a platform administrator account`);
+    // Adding an existing administrator again must not be a way to demote them or take over their password.
+    const own = (await p.user(tenant.id, uid).get()).data() as UserDoc | undefined;
+    if (own?.role === 'school_admin' && input.role !== 'school_admin') throw new ApiError('CONFLICT', `${input.email} is an administrator of this school`);
     if (input.password) await deps.auth.updateUser(uid, { password: input.password });
   } catch (e) {
     if (e instanceof ApiError) throw e;
@@ -86,7 +90,7 @@ export async function provisionUser(deps: Deps, tenant: Pick<TenantDoc, 'id'>, i
       role: input.role,
       displayName: input.displayName,
       ...(input.studentCode ? { studentCode: input.studentCode } : {}),
-      courseIds: FieldValue.arrayUnion(...courseIds),
+      ...(courseIds.length ? { courseIds: FieldValue.arrayUnion(...courseIds) } : {}), // refuses an empty list
     });
   } else {
     await ref.set(newUserDoc(uid, tenant.id, { ...input, courseIds }, deps.now()));

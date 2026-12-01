@@ -48,8 +48,9 @@ Cuối script in ra các giá trị cần cho GitHub Actions (mục 5).
 
 ## 3. Kiểm tra model Gemini
 
-Model mặc định là `gemini-2.5-flash`. Google thay đổi danh sách model theo thời gian, nên **kiểm tra model Flash đang có ở vùng
-`asia-southeast1`** trong Vertex AI → Model Garden và đặt biến `GEMINI_MODEL` cho đúng. Nếu model không có ở vùng này, đặt
+`GEMINI_MODEL` **bắt buộc, không có mặc định** (Google ngừng model theo thời gian, ví dụ `gemini-2.5-flash` ngừng 01/12/2026).
+Biến này là model thay thế cho trường còn cấu hình model đã ngừng; trường tự chọn model ở Admin → AI & hạn mức. **Kiểm tra model
+Flash đang có** trong Vertex AI → Model Garden; production dùng `gemini-3-flash-preview` với `VERTEX_LOCATION=global`. Nếu model không có ở vùng này, đặt
 `VERTEX_LOCATION=global`. Sau khi triển khai, kiểm tra bằng Admin → AI & hạn mức → **Kiểm tra kết nối AI**.
 
 ## 4. Triển khai thủ công (Cloud Shell / Cowork)
@@ -62,8 +63,17 @@ Sửa `apps/web/.env.production`: điền `VITE_FIREBASE_API_KEY`, `VITE_FIREBAS
 `VITE_FIREBASE_PROJECT_ID=k26game1`, `VITE_FIREBASE_APP_ID`, và `VITE_USE_AUTH_EMULATOR=false`.
 
 ```bash
-GEMINI_MODEL=gemini-2.5-flash bash scripts/deploy.sh
+GEMINI_MODEL=gemini-3-flash-preview VERTEX_LOCATION=global bash scripts/deploy.sh
 ```
+
+Lưu ý: `--set-env-vars` **thay toàn bộ** biến môi trường, nên khi triển khai production phải truyền đủ cả các biến `LTI_*`.
+
+### Khóa OpenAI và Claude (tùy chọn)
+
+Khóa chỉ nằm ở Secret Manager. Chủ dự án tự tạo secret `openai-api-key`, `anthropic-api-key` (Console → Secret Manager → Create
+secret) và cấp quyền đọc cho service account `ecs-api@…`, đặt hạn mức chi tiêu ở trang của từng hãng, rồi triển khai với
+`OPENAI_SECRET_NAME=openai-api-key ANTHROPIC_SECRET_NAME=anthropic-api-key`. Không có khóa thì hãng đó hiện "chưa cấu hình",
+Gemini vẫn chạy. Mỗi trường phải tự bật OpenAI/Claude ở Admin → AI & hạn mức.
 
 Script: cài thư viện → chạy unit test → build image bằng Cloud Build → `gcloud run deploy ecs-api` → build web →
 `firebase deploy` (Hosting, Firestore rules, indexes) → gọi `https://k26game1.web.app/api/health`.
@@ -97,7 +107,8 @@ thêm **Variables** (không phải secrets — đây không phải khóa bí m�
 | `DEPLOYER_SA` | `gh-deployer@k26game1.iam.gserviceaccount.com` |
 | `RUNTIME_SA` | `ecs-api@k26game1.iam.gserviceaccount.com` |
 | `AUDIO_BUCKET` | `k26game1-audio` |
-| `GEMINI_MODEL` | model Flash đã kiểm tra ở mục 3 |
+| `GEMINI_MODEL` | **bắt buộc**: model Flash đã kiểm tra ở mục 3 |
+| `OPENAI_SECRET_NAME`, `ANTHROPIC_SECRET_NAME` (tùy chọn) | tên secret chứa khóa API |
 | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_APP_ID` | từ Firebase Web App |
 | `MIN_INSTANCES` (tùy chọn) | `0` cho dev, `1` cho production để giảm độ trễ |
 

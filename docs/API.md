@@ -53,12 +53,24 @@ trong `packages/shared/src/schemas.ts` (401 UNAUTHENTICATED, 403 FORBIDDEN/NOT_P
 `PATCH/DELETE /admin/users/:uid`, `GET/POST /admin/courses`, `PATCH/DELETE /admin/courses/:id`,
 `GET /admin/missions`, `GET/PUT /admin/missions/:id` (lưu nháp phiên bản mới), `POST /admin/missions/:id/approve {version}`,
 `POST /admin/missions/:id/archive`, `POST /admin/missions/seed`, `GET /admin/settings`, `PUT /admin/ai-config`, `PUT /admin/quotas`,
-`PUT /admin/school`, `POST /admin/health/ai`, `GET /admin/usage?month=YYYYMM`, `GET /admin/usage.csv`, `GET /admin/audit-logs`,
+`PUT /admin/school`, `POST /admin/health/ai {provider?, model?}`, `GET /admin/usage?month=YYYYMM` hoặc `?from=YYYYMMDD&to=YYYYMMDD`
+(tối đa 92 ngày; lọc thêm `provider`, `model`, `courseId`), `GET /admin/usage.csv` (cùng tham số), `GET /admin/ai-compare` (cùng
+khoảng ngày; ước tính, không gọi AI), `GET /admin/ai-benchmarks`, `POST /admin/ai-benchmarks {models, confirmedUsd}`,
+`POST /admin/ai-benchmarks/:id/step` (gọi AI **một** lượt, có tốn tiền), `POST /admin/ai-benchmarks/:id/cancel`,
+`GET /admin/ai-benchmarks/:id/csv`, `GET /admin/audit-logs`,
 `GET /admin/reports/overview`.
 
 ## Nền tảng (platform_admin)
 
 `GET/POST /platform/tenants`, `PATCH /platform/tenants/:id`. Quản trị nền tảng **không** đọc được dữ liệu học tập.
+
+| Method | Path | Mô tả |
+|---|---|---|
+| GET | `/platform/costs?month=YYYYMM` (và `.csv`) | Chi phí từng trường: LLM, STT, TTS, số ván, lỗi, mức dừng, 6 tháng gần nhất. Chỉ số tổng, không có dữ liệu sinh viên |
+| GET/PUT | `/platform/tenants/:id/controls` | Giới hạn của trường: `monthlyCapUsd`, `allowedProviders`, `allowedModels`, `pricing`, `modelPrices` (giá phải > 0) |
+| PUT | `/platform/tenants/:id/admins` `{uid, admin}` | Thêm/bỏ quản trị trường (chỉ giảng viên của trường đó) |
+
+Giảng viên: `GET /teacher/classes/:id/cost?month=` – chi phí của lớp mình, chỉ xem.
 
 ## Tích hợp LMS-AI9 / AI English Learning Portfolio (`/lms/v1`, school_admin hoặc tài khoản tích hợp có vai trò school_admin)
 
@@ -87,7 +99,7 @@ trong `packages/shared/src/schemas.ts` (401 UNAUTHENTICATED, 403 FORBIDDEN/NOT_P
   },
   "feedback": { "strengths": [], "improvements": [], "nextPractice": [] },
   "timestamps": { "startedAt": "...", "completedAt": "...", "reviewedAt": null },
-  "versions": { "rubric": "ecs-rubric-1.0", "prompt": "ecs-prompt-1.0", "model": "vertex:gemini-2.5-flash", "mission": 1 },
+  "versions": { "rubric": "ecs-rubric-1.0", "prompt": "ecs-prompt-1.0", "model": "vertex:gemini-3-flash-preview", "mission": 1 },
   "disclaimer": "AI-assisted learning feedback. This is not an official VSTEP score."
 }
 ```

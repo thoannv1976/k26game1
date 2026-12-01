@@ -9,6 +9,8 @@ import { formatDate } from '../../lib/format';
 import { Alert, Badge, Button, Card, Checkbox, EmptyState, ErrorBox, Field, Input, Modal, PageHeader, PageSkeleton, SecretBox, SectionTitle, Table } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { parseDomains } from '../admin/SchoolTab';
+import { CostsCard } from './CostsCard';
+import { ControlsModal } from './ControlsModal';
 
 export default function PlatformPage() {
   const { t } = useTranslation();
@@ -17,6 +19,7 @@ export default function PlatformPage() {
   const toast = useToast();
   const q = useQuery({ queryKey: ['platform-tenants'], queryFn: () => api.get<{ tenants: TenantRow[] }>('/api/platform/tenants') });
   const [form, setForm] = useState({ id: '', name: '', domains: '', adminEmail: '', adminName: '', seedMissions: true });
+  const [managing, setManaging] = useState<string | null>(null);
   const [created, setCreated] = useState<{ id: string; email: string; password: string | null } | null>(null);
 
   const create = useMutation({
@@ -33,6 +36,7 @@ export default function PlatformPage() {
       setCreated({ id: r.tenant.id, email: form.adminEmail.trim(), password: r.admin.temporaryPassword });
       setForm({ id: '', name: '', domains: '', adminEmail: '', adminName: '', seedMissions: true });
       void qc.invalidateQueries({ queryKey: ['platform-tenants'] });
+      void qc.invalidateQueries({ queryKey: ['platform-costs'] });
     },
   });
   const toggle = useMutation({
@@ -53,6 +57,7 @@ export default function PlatformPage() {
   return (
     <div className="space-y-6">
       <PageHeader title={t('platform.title')} subtitle={t('platform.subtitle')} />
+      <CostsCard onManage={setManaging} />
       <Card>
         <SectionTitle>{t('platform.schools')}</SectionTitle>
         {q.isPending ? (
@@ -69,7 +74,7 @@ export default function PlatformPage() {
                 <th>{t('common.name')}</th>
                 <th>{t('admin.school.domains')}</th>
                 <th>{t('admin.overview.users')}</th>
-                <th>{t('admin.quotas.budget')}</th>
+                <th>{t('platform.cap')}</th>
                 <th>{t('admin.users.created')}</th>
                 <th>{t('teacher.status')}</th>
                 <th />
@@ -82,10 +87,13 @@ export default function PlatformPage() {
                   <td className="font-medium">{x.name}</td>
                   <td className="text-xs">{x.allowedEmailDomains.join(', ') || '—'}</td>
                   <td className="tabular-nums">{x.users}</td>
-                  <td className="tabular-nums">{x.monthlyBudgetUsd === null ? '—' : `$${x.monthlyBudgetUsd}`}</td>
+                  <td className="tabular-nums">{`$${x.monthlyCapUsd}`}</td>
                   <td className="text-xs">{formatDate(x.createdAt, lang)}</td>
                   <td>{x.active ? <Badge tone="success">{t('platform.active')}</Badge> : <Badge tone="neutral">{t('platform.inactive')}</Badge>}</td>
-                  <td className="text-right">
+                  <td className="text-right whitespace-nowrap">
+                    <Button size="sm" variant="secondary" className="mr-1" onClick={() => setManaging(x.id)}>
+                      {t('platform.manage')}
+                    </Button>
                     <Button size="sm" variant={x.active ? 'ghost' : 'secondary'} className={x.active ? 'text-danger' : ''} onClick={() => toggle.mutate(x)} loading={toggle.isPending && toggle.variables?.id === x.id}>
                       {x.active ? t('platform.deactivate') : t('platform.activate')}
                     </Button>
@@ -134,6 +142,7 @@ export default function PlatformPage() {
         </form>
       </Card>
 
+      {managing && <ControlsModal key={managing} id={managing} onClose={() => setManaging(null)} />}
       <Modal open={created !== null} onClose={() => setCreated(null)} title={t('platform.createdTitle')} footer={<Button onClick={() => setCreated(null)}>{t('common.done')}</Button>}>
         {created && (
           <div className="space-y-3 text-sm">

@@ -13,6 +13,8 @@ import { useToast } from '../../components/Toast';
 
 type SchoolRole = AdminUser['role'];
 const SCHOOL_ROLES: SchoolRole[] = ['student', 'teacher', 'school_admin'];
+/** Administrators are appointed by the platform owner. */
+const GRANTABLE: SchoolRole[] = ['student', 'teacher'];
 
 export const CSV_TEMPLATE =
   '﻿email,displayName,role,studentCode,courseCode,password\r\n' +
@@ -204,7 +206,7 @@ function CreateUserModal({ courses, onClose }: { courses: Course[]; onClose: () 
         <Field label={t('admin.users.role')}>
           {(id) => (
             <Select id={id} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as SchoolRole })}>
-              {SCHOOL_ROLES.map((r) => (
+              {GRANTABLE.map((r) => (
                 <option key={r} value={r}>
                   {t(`roles.${r}`)}
                 </option>
@@ -414,10 +416,10 @@ function EditUserModal({ user, onClose }: { user: AdminUser; onClose: () => void
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('common.name')}>{(id) => <Input id={id} value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />}</Field>
-          <Field label={t('admin.users.role')} hint={self ? t('admin.users.selfNote') : undefined}>
+          <Field label={t('admin.users.role')} hint={self ? t('admin.users.selfNote') : t('admin.users.adminsNote')}>
             {(id) => (
               <Select id={id} value={form.role} disabled={self} onChange={(e) => setForm({ ...form, role: e.target.value as SchoolRole })}>
-                {SCHOOL_ROLES.map((r) => (
+                {(user.role === 'school_admin' ? SCHOOL_ROLES : GRANTABLE).map((r) => (
                   <option key={r} value={r}>
                     {t(`roles.${r}`)}
                   </option>

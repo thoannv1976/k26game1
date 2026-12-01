@@ -2,6 +2,11 @@ import {
   DEFAULT_AI_CONFIG,
   DEFAULT_QUOTAS,
   MissionContentSchema,
+  controlsOf,
+  findModel,
+  fitAiConfig,
+  fitQuotas,
+  type AiConfig,
   type MissionContent,
   type MissionDoc,
   type TenantDoc,
@@ -11,15 +16,29 @@ import type { Deps } from './deps.js';
 import { notFound } from './errors.js';
 import { paths } from './paths.js';
 
+/** A model Google has retired is replaced by the server's Gemini model, so old school settings keep working. */
+export function withLiveModels(c: AiConfig, serverModel: string | null): AiConfig {
+  const retired = (m: string) => findModel(m)?.status === 'retired';
+  const live = serverModel && !retired(serverModel) ? serverModel : DEFAULT_AI_CONFIG.model;
+  return {
+    ...c,
+    model: c.provider === 'vertex' && retired(c.model) ? live : c.model,
+    assessmentModel: c.assessmentProvider === 'vertex' && retired(c.assessmentModel) ? live : c.assessmentModel,
+  };
+}
+
 export async function getTenant(deps: Deps, tenantId: string): Promise<TenantDoc> {
   const snap = await paths(deps.db).tenant(tenantId).get();
   if (!snap.exists) throw notFound('School');
   const t = snap.data() as TenantDoc;
-  return {
-    ...t,
-    quotas: { ...DEFAULT_QUOTAS, ...(t.quotas ?? {}) },
-    aiConfig: { ...DEFAULT_AI_CONFIG, ...(t.aiConfig ?? {}), pricing: { ...DEFAULT_AI_CONFIG.pricing, ...(t.aiConfig?.pricing ?? {}) } },
-  };
+  // Every read goes through the owner's limits, so a setting stored earlier can never exceed them.
+  const controls = controlsOf(t);
+  return { ...t, controls, adminUids: t.adminUids ?? [], quotas: fitQuotas({ ...DEFAULT_QUOTAS, ...(t.quotas ?? {}) }, controls), aiConfig: fitAiConfig(storedAiConfig(deps, t), controls) };
+}
+
+/** The school's own choice, before the owner's limits. */
+export function storedAiConfig(deps: Deps, t: TenantDoc): AiConfig {
+  return withLiveModels({ ...DEFAULT_AI_CONFIG, ...(t.aiConfig ?? {}), pricing: { ...DEFAULT_AI_CONFIG.pricing, ...(t.aiConfig?.pricing ?? {}) } }, deps.config.geminiModel);
 }
 
 export async function getUserDoc(deps: Deps, tenantId: string, uid: string): Promise<UserDoc | null> {

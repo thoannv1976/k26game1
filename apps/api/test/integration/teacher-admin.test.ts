@@ -147,6 +147,41 @@ describe('school administration', () => {
     expect((await api(ctx, admin, 'PATCH', `/api/admin/users/${admin.uid}`, { role: 'student' })).status).toBe(400);
   });
 
+  it('resets the password of an account and leaves the rest of the profile alone', async () => {
+    const u = await createUser(ctx.deps, tenantId, 'student');
+    const before = (await api(ctx, u, 'GET', '/api/me')).body.user;
+    const r = await api(ctx, admin, 'PATCH', `/api/admin/users/${u.uid}`, { resetPassword: true });
+    expect(r.status).toBe(200);
+    await expect(signIn(u.email)).rejects.toThrow();
+    const again = { ...u, token: await signIn(u.email, r.body.temporaryPassword) };
+    expect((await api(ctx, again, 'GET', '/api/me')).body.user).toMatchObject({ role: before.role, displayName: before.displayName, level: before.level });
+    // The password is never written to the audit log.
+    expect(JSON.stringify((await api(ctx, admin, 'GET', '/api/admin/audit-logs')).body)).not.toContain(r.body.temporaryPassword);
+  });
+
+  it('resets no password of a platform or school administrator', async () => {
+    const other = await createUser(ctx.deps, tenantId, 'school_admin');
+    const listed = await createUser(ctx.deps, tenantId, 'teacher');
+    const owner = await createUser(ctx.deps, tenantId, 'teacher');
+    await ctx.deps.db.doc(`tenants/${tenantId}`).update({ adminUids: [listed.uid] });
+    await ctx.deps.auth.setCustomUserClaims(owner.uid, { role: 'platform_admin' });
+    for (const x of [other, listed, owner]) {
+      const r = await api(ctx, admin, 'PATCH', `/api/admin/users/${x.uid}`, { resetPassword: true, displayName: 'Changed' });
+      expect(r.status).toBe(403);
+      expect(r.body.temporaryPassword).toBeUndefined();
+      await expect(signIn(x.email)).resolves.toBeTruthy();
+      expect((await ctx.deps.db.doc(`tenants/${tenantId}/users/${x.uid}`).get()).data()!.displayName).not.toBe('Changed');
+    }
+  });
+
+  it('adds an account again without a course', async () => {
+    const u = await createUser(ctx.deps, tenantId, 'student');
+    const r = await api(ctx, admin, 'POST', '/api/admin/users', { email: u.email, displayName: 'New name', role: 'student' });
+    expect(r.status).toBe(200);
+    const doc = (await ctx.deps.db.doc(`tenants/${tenantId}/users/${u.uid}`).get()).data()!;
+    expect(doc).toMatchObject({ displayName: 'New name', courseIds: [] });
+  });
+
   it('mission bank: drafts are hidden until approved, invalid content is rejected', async () => {
     const t2 = await createTenant(ctx.deps, { approve: false });
     const a2 = await createUser(ctx.deps, t2.id, 'school_admin');
@@ -179,13 +214,13 @@ describe('school administration', () => {
   it('updates AI settings and quotas with validation', async () => {
     const s = await api(ctx, admin, 'GET', '/api/admin/settings');
     expect(s.body.quotas.aiCallsPerStudentPerDay).toBeGreaterThan(0);
-    const q = { ...s.body.quotas, aiCallsPerStudentPerDay: 80, monthlyBudgetUsd: 250 };
+    const q = { ...s.body.quotas, aiCallsPerStudentPerDay: 80, monthlyBudgetUsd: 60 };
     expect((await api(ctx, admin, 'PUT', '/api/admin/quotas', q)).status).toBe(200);
     expect((await api(ctx, admin, 'PUT', '/api/admin/quotas', { ...q, warnRatio: 5 })).status).toBe(400);
     const ai = { ...s.body.aiConfig, temperature: 0.5, audioRetentionDays: 7 };
     expect((await api(ctx, admin, 'PUT', '/api/admin/ai-config', ai)).status).toBe(200);
     const s2 = await api(ctx, admin, 'GET', '/api/admin/settings');
-    expect(s2.body.quotas.monthlyBudgetUsd).toBe(250);
+    expect(s2.body.quotas.monthlyBudgetUsd).toBe(60);
     expect(s2.body.aiConfig.audioRetentionDays).toBe(7);
     const h = await api(ctx, admin, 'POST', '/api/admin/health/ai');
     expect(h.body.ok).toBe(true);
@@ -196,7 +231,7 @@ describe('school administration', () => {
     expect(u.status).toBe(200);
     expect(u.body.byKind.converse.calls).toBeGreaterThan(0);
     expect(u.body.totals.costUsd).toBeGreaterThan(0);
-    expect(u.body.budget.monthlyBudgetUsd).toBe(250);
+    expect(u.body.budget.monthlyBudgetUsd).toBe(60);
     const csv = await api(ctx, admin, 'GET', '/api/admin/usage.csv');
     expect(csv.raw.body).toContain('converse');
     const logs = await api(ctx, admin, 'GET', '/api/admin/audit-logs');

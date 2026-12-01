@@ -4,7 +4,11 @@ export interface AppConfig {
   port: number;
   projectId: string;
   vertexLocation: string;
-  geminiModel: string | null; // overrides tenant aiConfig.model when set
+  /** Gemini model for schools whose configured model has been retired by Google. */
+  geminiModel: string | null;
+  /** API keys come from Secret Manager; a provider without a key is simply not available. */
+  openaiApiKey: string;
+  anthropicApiKey: string;
   aiProvider: 'vertex' | 'fake';
   speechProvider: 'google' | 'fake';
   ttsProvider: 'google' | 'fake';
@@ -54,6 +58,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     projectId,
     vertexLocation: str('VERTEX_LOCATION', 'asia-southeast1'),
     geminiModel: process.env.GEMINI_MODEL || null,
+    openaiApiKey: str('OPENAI_API_KEY', '').trim(),
+    anthropicApiKey: str('ANTHROPIC_API_KEY', '').trim(),
     aiProvider: str('AI_PROVIDER', prod ? 'vertex' : 'fake') as AppConfig['aiProvider'],
     speechProvider: str('SPEECH_PROVIDER', prod ? 'google' : 'fake') as AppConfig['speechProvider'],
     ttsProvider: str('TTS_PROVIDER', prod ? 'google' : 'fake') as AppConfig['ttsProvider'],

@@ -13,6 +13,7 @@
     "test:rules": "vitest run --dir test/rules"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.9.0",
     "@ecs/shared": "1.0.0",
     "@fastify/helmet": "13.0.2",
     "@fastify/multipart": "9.3.0",
@@ -25,6 +26,7 @@
     "firebase-admin": "13.5.0",
     "google-auth-library": "10.5.0",
     "jose": "6.1.0",
+    "openai": "7.57.0",
     "zod": "4.1.12"
   },
   "devDependencies": {

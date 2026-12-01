@@ -3,6 +3,8 @@ import type { AssessInput, ConverseInput } from './types.js';
 
 export const PROMPT_VERSION = 'ecs-prompt-1.0';
 
+export const PING_PROMPT = 'Reply with the single word: ready';
+
 const LEVEL_RULES = {
   B1: 'Use simple, clear English for a CEFR B1 learner: short sentences (usually under 18 words), common words, ask ONE question at a time, speak politely and patiently.',
   B2: 'Use natural English for a CEFR B2 learner: normal everyday and professional vocabulary, some complex sentences; expect the student to explain, justify and negotiate. Ask one main question at a time.',

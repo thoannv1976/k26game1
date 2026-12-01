@@ -9,6 +9,7 @@ import { errorMessage } from '../../i18n/errors';
 import { downloadBlob, formatDate } from '../../lib/format';
 import { Badge, Button, ButtonLink, Card, Checkbox, ConfirmModal, EmptyState, ErrorBox, Field, Input, LevelBadge, PageHeader, PageSkeleton, SectionTitle, Select, Table } from '../../components/ui';
 import { useToast } from '../../components/Toast';
+import { ClassCostCard } from './ClassCostCard';
 
 export default function ClassPage() {
   const { id = '' } = useParams();
@@ -84,6 +85,7 @@ export default function ClassPage() {
         }
       />
 
+      <ClassCostCard id={id} />
       <Card>
         <SectionTitle>{t('teacher.students')}</SectionTitle>
         {d.students.length === 0 ? (

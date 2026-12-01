@@ -59,7 +59,7 @@ export async function coreRoutes(app: FastifyInstance, deps: Deps) {
       await p.user(m.tenantId, m.uid).set(user);
     }
     if (user.disabled) throw new ApiError('FORBIDDEN', 'This account is disabled');
-    return { user, tenant: { id: tenant.id, name: tenant.name } };
+    return { user: { ...user, role: m.role }, tenant: { id: tenant.id, name: tenant.name } };
   });
 
   app.patch('/api/me', async (req) => {

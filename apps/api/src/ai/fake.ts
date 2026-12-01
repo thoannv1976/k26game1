@@ -7,7 +7,7 @@ import type { AiProvider, AssessInput, ConverseInput } from './types.js';
  * The API refuses to start with this provider in production (see config.ts).
  */
 export class FakeAiProvider implements AiProvider {
-  readonly name = 'fake';
+  constructor(readonly name = 'fake') {}
   /** Test hook: make the next N calls fail. */
   failNext = 0;
   /** Test hook: delay in ms. */
@@ -65,6 +65,6 @@ export class FakeAiProvider implements AiProvider {
   }
 
   async ping() {
-    return 'ready (offline provider)';
+    return { text: 'ready (offline provider)', usage: { inputTokens: 10, outputTokens: 5 } };
   }
 }

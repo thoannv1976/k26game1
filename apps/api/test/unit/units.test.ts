@@ -87,7 +87,7 @@ describe('quota helpers', () => {
   });
   it('estimates cost from the price table', () => {
     const c = estimateCost(DEFAULT_AI_CONFIG.pricing, { kind: 'converse', uid: 'u', sessionId: null, courseId: null, inputTokens: 1_000_000, outputTokens: 100_000, sttSeconds: 60, ttsChars: 1_000_000, ok: true });
-    expect(c).toBeCloseTo(0.3 + 0.25 + 0.016 + 16, 5);
+    expect(c).toBeCloseTo(0.5 + 0.3 + 0.016 + 16, 5);
   });
 });
 
